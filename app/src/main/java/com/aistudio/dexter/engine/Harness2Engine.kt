@@ -282,13 +282,17 @@ class Harness2Engine(
                     validated.add(action)
                 }
 
-                "SET_ALARM" -> {
-                    val timeMillis = action.parameters["time_millis"] as? Long
+                "CREATE_ALARM", "SET_ALARM" -> {
+                    val timeMillis = (action.parameters["alarmTime"] as? Long)
+                        ?: (action.parameters["alarm_time"] as? Long)
+                        ?: (action.parameters["time_millis"] as? Long)
                     if (timeMillis != null && timeMillis < System.currentTimeMillis() - 60_000) {
                         // Time is in the past; auto-advance by 24 hours (Harness Self-Correction)
                         val corrected = timeMillis + 24 * 60 * 60 * 1000L
+                        action.parameters["alarmTime"] = corrected
+                        action.parameters["alarm_time"] = corrected
                         action.parameters["time_millis"] = corrected
-                        corrections["time_millis"] = corrected
+                        corrections["alarmTime"] = corrected
                         Log.i(TAG, "Harness² auto-corrected past alarm to tomorrow: $corrected")
                     }
                     validated.add(action)

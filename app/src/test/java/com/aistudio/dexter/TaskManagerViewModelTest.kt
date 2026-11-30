@@ -34,7 +34,8 @@ class FakeTaskRepository : TaskDataSource {
         durationSeconds: Long?,
         actorType: String,
         notes: String,
-        category: String
+        category: String,
+        requestId: String
     ): TaskItem {
         val task = TaskItem(
             id = nextId++,
@@ -90,7 +91,16 @@ class FakeTaskRepository : TaskDataSource {
     }
 
     override fun getAllTasks(limit: Int): List<TaskItem> {
-        return taskList.filter { it.status != TaskStatus.CANCELLED }
+        return taskList.filter { it.status != TaskStatus.CANCELLED }.take(limit)
+    }
+
+    override fun searchTasks(query: String, limit: Int): List<TaskItem> {
+        val q = query.trim().lowercase()
+        if (q.isEmpty()) return getAllTasks(limit)
+        return taskList.filter {
+            it.status != TaskStatus.CANCELLED &&
+                (it.title.lowercase().contains(q) || it.notes.lowercase().contains(q))
+        }.take(limit)
     }
 
     override fun listPendingTasks(limit: Int): List<TaskItem> {

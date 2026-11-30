@@ -224,7 +224,7 @@ object DexterIntentRouter {
         val completeTitleMatch = Pattern.compile("^(?:mark|finish|complete)\\s+(?:task\\s+)?['\"]?([^'\"]+?)['\"]?(?:\\s+(?:done|complete|as\\s+done|completed))?$", Pattern.CASE_INSENSITIVE).matcher(text.trim())
         if (completeTitleMatch.find()) {
             val title = completeTitleMatch.group(1)?.trim() ?: ""
-            if (title.isNotEmpty() && !title.equals("all", ignoreCase = true) && !title.contains("milestone", ignoreCase = true) && !title.contains("project", ignoreCase = true) && !title.equals("this", ignoreCase = true) && !title.equals("this task", ignoreCase = true)) {
+            if (title.isNotEmpty() && !title.equals("all", ignoreCase = true) && !title.contains("milestone", ignoreCase = true) && !title.contains("project", ignoreCase = true) && !title.contains("habit", ignoreCase = true) && !title.equals("this", ignoreCase = true) && !title.equals("this task", ignoreCase = true)) {
                 return ParsedIntent(
                     intent = "COMPLETE_TASK_TITLE",
                     parameters = mapOf("title" to title),
@@ -1083,7 +1083,7 @@ object DexterIntentRouter {
         }
 
         // 4. Journal / Diary queries: "show notes", "what did i journal", "read notes"
-        if (cleanLower.contains(Regex("\\b(notes?|journal|diary|log)\\b"))) {
+        if (cleanLower.contains(Regex("\\b(notes?|journal|diary|log)\\b")) && !cleanLower.contains("audit") && !cleanLower.contains("activity log")) {
             return ParsedIntent("LIST_JOURNAL")
         }
 
@@ -1133,7 +1133,12 @@ object DexterIntentRouter {
             return ParsedIntent("LIST_HABITS")
         }
 
-        // 11. Knowledge Vault queries
+        // 11. Daily briefing / schedule queries before generic "what is my ..." vault lookup
+        if (cleanLower.contains(Regex("\\b(briefing|morning summary|daily summary|summary|schedule)\\b"))) {
+            return ParsedIntent("DAILY_BRIEFING")
+        }
+
+        // 11b. Knowledge Vault queries
         val vaultSearchMatch = Pattern.compile("^(?:what did i note about|search vault for|search memory for|search notes for|find notes about|find my note about|find note about|what is my|where is my)\\s+(.+)$", Pattern.CASE_INSENSITIVE).matcher(text.trim())
         if (vaultSearchMatch.find()) {
             val q = vaultSearchMatch.group(1)?.trim()?.removeSuffix("?") ?: ""
@@ -1163,11 +1168,6 @@ object DexterIntentRouter {
         // 16. Audit queries
         if (cleanLower.contains("audit") || cleanLower.contains("action history") || cleanLower.contains("activity log")) {
             return ParsedIntent("LIST_AUDIT")
-        }
-
-        // 7. Daily briefing queries: "what do i need to know today", "what's my summary"
-        if (cleanLower.contains(Regex("\\b(briefing|morning summary|daily summary|summary|schedule)\\b"))) {
-            return ParsedIntent("DAILY_BRIEFING")
         }
 
         // 8. On-Device Conversational Needle Reasoning (Needle-3)
@@ -1572,7 +1572,7 @@ object DexterIntentRouter {
 
     fun extractPerson(text: String): PersonMatch? {
         val trimmed = text.trim()
-        val p = Pattern.compile("^(?:add|save|create)\\s+(?:contact|person|friend)\\s+([^,]+?)(?:\\s+(?:as|relation)\\s+(friend|colleague|family|doctor|client|mentor|partner))?(?:\\s+(?:with phone|phone|mobile)\\s+(\\d+))?$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
+        val p = Pattern.compile("^(?:add|save|create)\\s+(?:contact|person|friend)\\s+([^,]+?)(?:\\s+(?:(?:as|relation)\\s+)?(friend|colleague|family|doctor|client|mentor|partner))?(?:\\s+(?:with phone|phone|mobile)\\s+(\\d+))?$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
         if (p.find()) {
             val name = p.group(1)?.trim()?.replaceFirstChar { it.uppercase() } ?: return null
             val rel = p.group(2)?.trim()?.replaceFirstChar { it.uppercase() } ?: "Friend"

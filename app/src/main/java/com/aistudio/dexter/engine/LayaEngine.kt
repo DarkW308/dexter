@@ -131,7 +131,12 @@ class LayaEngine private constructor(private val context: Context?) {
             return extractLongFormPlanning(text, lower)
         }
 
-        // 2. If ONNX Session is resident, evaluate via neural decision head
+        // Lazy-initialize ONNX session if model file is physically present
+        if (!isModelLoaded.get() && hasPhysicalModel()) {
+            initialize()
+        }
+
+        // 2. If ONNX Session is resident, evaluate via 5-input Laya neural decision head
         if (isModelLoaded.get() && session != null) {
             try {
                 val onnxResult = runOnnxInference(text, lower)
@@ -193,55 +198,164 @@ class LayaEngine private constructor(private val context: Context?) {
         )
     }
 
+    private data class LayaChoiceOption(
+        val key: String,
+        val description: String,
+        val intent: String,
+        val segment: Int
+    )
+
     private fun runOnnxInference(text: String, lower: String): LayaDecisionResult? {
         val sess = session ?: return null
         val env = ortEnv ?: return null
+        ensureVocabLoaded()
 
-        val tokens = tokenizeText(lower, maxLen = 64)
-        val shape = longArrayOf(1, tokens.size.toLong())
+        val options = listOf(
+            LayaChoiceOption("create_task", "add a todo task or action item", "CREATE_TASK", 1),
+            LayaChoiceOption("log_expense", "record money spent or earned", "LOG_EXPENSE", 4),
+            LayaChoiceOption("create_alarm", "set a timed alarm or reminder", "CREATE_ALARM", 6),
+            LayaChoiceOption("log_journal", "write a diary reflection or personal note", "LOG_JOURNAL", 5),
+            LayaChoiceOption("list_tasks", "check or search pending tasks", "LIST_PENDING_TASKS", 1),
+            LayaChoiceOption("summarize_expenses", "check spending or budget totals", "SUMMARIZE_EXPENSES", 4),
+            LayaChoiceOption("daily_briefing", "get daily briefing or schedule", "DAILY_BRIEFING", 14),
+            LayaChoiceOption("create_goal", "set a target or personal goal", "CREATE_GOAL", 3),
+            LayaChoiceOption("log_interaction", "log a call or meeting with a person", "LOG_INTERACTION", 8),
+            LayaChoiceOption("synthesize_reply", "ask a general question or request advice", "SYNTHESIZE_REPLY", 1)
+        )
+
+        val (inputIds, markerPositions) = buildChoiceSequence(text, options, maxLen = 256)
+        if (markerPositions.size != options.size) return null
+
+        val seqShape = longArrayOf(1, inputIds.size.toLong())
+        val attentionMask = LongArray(inputIds.size) { 1L }
+        val markerPosArray = LongArray(markerPositions.size) { markerPositions[it].toLong() }
+        val markerShape = longArrayOf(1, markerPosArray.size.toLong())
+        val markerMask = Array(1) { BooleanArray(markerPosArray.size) { true } }
+        val qtypeArray = longArrayOf(0L) // 0 = "choice" question type
+        val qtypeShape = longArrayOf(1)
 
         val isDestructive = lower.contains("delete all") || lower.contains("clear all") ||
                 lower.contains("cancel all alarms") || lower.contains("wipe")
-        val isSynthesize = lower.startsWith("what ") || lower.startsWith("how ") ||
-                lower.startsWith("why ") || lower.contains("reality check") ||
-                lower.contains("status report") || lower.contains("can i afford")
-
-        val targetMode = if (isSynthesize) "SYNTHESIZE_REPLY" else "DIRECT_ACTION"
         val targetRisk = if (isDestructive) "DESTRUCTIVE" else "SAFE"
 
-        // STRICT LEAK-FREE TENSOR MANAGEMENT: Guarantee both native input tensors and results are closed
-        return OnnxTensor.createTensor(env, LongBuffer.wrap(tokens), shape).use { inputTensor ->
-            val maskArray = LongArray(tokens.size) { if (tokens[it] == 1L) 0L else 1L }
-            OnnxTensor.createTensor(env, LongBuffer.wrap(maskArray), shape).use { maskTensor ->
-                val inputs = mapOf(
-                    "input_ids" to inputTensor,
-                    "attention_mask" to maskTensor
-                )
-                sess.run(inputs).use { results ->
-                    val output = results.firstOrNull()?.value
-                    val logits = when (output) {
-                        is Array<*> -> output.firstOrNull() as? FloatArray
-                        is FloatArray -> output
-                        else -> null
+        // STRICT LEAK-FREE TENSOR MANAGEMENT: Guarantee all 5 native input tensors and results are closed
+        return OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), seqShape).use { inputTensor ->
+            OnnxTensor.createTensor(env, LongBuffer.wrap(attentionMask), seqShape).use { maskTensor ->
+                OnnxTensor.createTensor(env, LongBuffer.wrap(markerPosArray), markerShape).use { markerPosTensor ->
+                    OnnxTensor.createTensor(env, markerMask).use { markerMaskTensor ->
+                        OnnxTensor.createTensor(env, LongBuffer.wrap(qtypeArray), qtypeShape).use { qtypeTensor ->
+                            val inputs = mapOf(
+                                "input_ids" to inputTensor,
+                                "attention_mask" to maskTensor,
+                                "marker_pos" to markerPosTensor,
+                                "marker_mask" to markerMaskTensor,
+                                "qtype" to qtypeTensor
+                            )
+                            sess.run(inputs).use { results ->
+                                val outTensor = (results.firstOrNull()?.value as? OnnxTensor) ?: return@use null
+                                val fb = outTensor.floatBuffer ?: return@use null
+                                val raw = FloatArray(fb.remaining())
+                                fb.get(raw)
+                                val count = minOf(options.size, raw.size)
+                                if (count <= 0) return@use null
+
+                                val logits = raw.copyOfRange(0, count)
+                                val (bestIdx, confidence) = scoreChoiceLogits(logits)
+                                val chosen = options[bestIdx]
+
+                                // Bridge Model 1 (Laya Segment Routing) -> Slot Extraction / Model 2 (Needle3)
+                                val ruleSlots = runCalibratedSlotFilling(text, lower).slots
+                                val mergedSlots = ruleSlots.toMutableMap()
+                                val ctx = context
+                                if (ctx != null && mergedSlots.isEmpty()) {
+                                    val needleSlots = Needle3Engine.getInstance(ctx)
+                                        .extractStructuredSlots(text, chosen.segment)
+                                    mergedSlots.putAll(needleSlots.parameters)
+                                }
+                                if (chosen.intent == "SYNTHESIZE_REPLY" && !mergedSlots.containsKey("query")) {
+                                    mergedSlots["query"] = text
+                                }
+
+                                val mode = if (chosen.intent == "SYNTHESIZE_REPLY") "SYNTHESIZE_REPLY" else "DIRECT_ACTION"
+                                LayaDecisionResult(
+                                    intent = chosen.intent,
+                                    confidence = confidence,
+                                    slots = mergedSlots,
+                                    targetSegment = chosen.segment,
+                                    topSegments = listOf(chosen.segment),
+                                    intentMode = mode,
+                                    riskLevel = targetRisk,
+                                    explanation = "Laya 5-tensor choice decision (${chosen.key})",
+                                    isModelBacked = true
+                                )
+                            }
+                        }
                     }
-                    if (logits != null) {
-                        val intent = decodeLogitsToIntent(logits)
-                        val slots = runCalibratedSlotFilling(text, lower).slots
-                        val seg = intentToSegment(intent)
-                        LayaDecisionResult(
-                            intent = intent,
-                            confidence = 0.94f,
-                            slots = slots,
-                            targetSegment = seg,
-                            topSegments = listOf(seg),
-                            intentMode = targetMode,
-                            riskLevel = targetRisk,
-                            isModelBacked = true
-                        )
-                    } else null
                 }
             }
         }
+    }
+
+    private fun scoreChoiceLogits(logits: FloatArray): Pair<Int, Float> {
+        var maxIdx = 0
+        var maxVal = Float.NEGATIVE_INFINITY
+        for (i in logits.indices) {
+            if (logits[i] > maxVal) {
+                maxVal = logits[i]
+                maxIdx = i
+            }
+        }
+        var sumExp = 0.0
+        val probs = DoubleArray(logits.size)
+        for (i in logits.indices) {
+            val e = kotlin.math.exp((logits[i] - maxVal).toDouble())
+            probs[i] = e
+            sumExp += e
+        }
+        var entropy = 0.0
+        if (sumExp > 0.0) {
+            for (i in probs.indices) {
+                val p = (probs[i] / sumExp).coerceAtLeast(1e-12)
+                entropy -= p * kotlin.math.ln(p)
+            }
+        }
+        val normConf = if (logits.size > 1) {
+            (1.0 - entropy / kotlin.math.ln(logits.size.toDouble())).toFloat().coerceIn(0f, 1f)
+        } else 1f
+        return maxIdx to maxOf(normConf, (probs[maxIdx] / sumExp.coerceAtLeast(1e-9)).toFloat())
+    }
+
+    private fun buildChoiceSequence(
+        utterance: String,
+        options: List<LayaChoiceOption>,
+        maxLen: Int
+    ): Pair<LongArray, List<Int>> {
+        val clsId = vocabMap["[CLS]"] ?: vocabMap["<s>"] ?: 50281L
+        val sepId = vocabMap["[SEP]"] ?: vocabMap["</s>"] ?: 50282L
+        val maskId = vocabMap["[MASK]"] ?: 50284L
+
+        val ids = ArrayList<Long>(maxLen)
+        val markers = ArrayList<Int>(options.size)
+
+        ids.add(clsId)
+        ids.addAll(encodeTokens("choice question: Which personal assistant action does this command request?"))
+        ids.add(sepId)
+
+        for (opt in options) {
+            if (ids.size >= maxLen - 8) break
+            markers.add(ids.size)
+            ids.add(maskId)
+            ids.addAll(encodeTokens(" ${opt.key}: ${opt.description}").take(24))
+        }
+        ids.add(sepId)
+
+        val remaining = (maxLen - ids.size - 1).coerceAtLeast(0)
+        if (remaining > 0) {
+            ids.addAll(encodeTokens(utterance).take(remaining))
+        }
+        ids.add(sepId)
+
+        return ids.take(maxLen).toLongArray() to markers.filter { it < maxLen }
     }
 
     private fun runCalibratedSlotFilling(text: String, lower: String): LayaDecisionResult {
@@ -458,85 +572,88 @@ class LayaEngine private constructor(private val context: Context?) {
     private fun loadVocabFromJsonReader(reader: android.util.JsonReader) {
         reader.beginObject()
         while (reader.hasNext()) {
-            val name = reader.nextName()
-            if (name == "model") {
-                reader.beginObject()
-                while (reader.hasNext()) {
-                    if (reader.nextName() == "vocab") {
+            when (reader.nextName()) {
+                "model" -> {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        if (reader.nextName() == "vocab") {
+                            reader.beginObject()
+                            while (reader.hasNext()) {
+                                val token = reader.nextName()
+                                val id = reader.nextLong()
+                                vocabMap[token] = id
+                            }
+                            reader.endObject()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
+                    reader.endObject()
+                }
+                "vocab" -> {
+                    reader.beginObject()
+                    while (reader.hasNext()) {
+                        val token = reader.nextName()
+                        val id = reader.nextLong()
+                        vocabMap[token] = id
+                    }
+                    reader.endObject()
+                }
+                "added_tokens" -> {
+                    reader.beginArray()
+                    while (reader.hasNext()) {
                         reader.beginObject()
+                        var tokenContent: String? = null
+                        var tokenId: Long? = null
                         while (reader.hasNext()) {
-                            val token = reader.nextName()
-                            val id = reader.nextLong()
-                            vocabMap[token] = id
+                            when (reader.nextName()) {
+                                "id" -> tokenId = reader.nextLong()
+                                "content" -> tokenContent = reader.nextString()
+                                else -> reader.skipValue()
+                            }
                         }
                         reader.endObject()
-                    } else {
-                        reader.skipValue()
+                        if (!tokenContent.isNullOrEmpty() && tokenId != null) {
+                            vocabMap[tokenContent] = tokenId
+                        }
                     }
+                    reader.endArray()
                 }
-                reader.endObject()
-            } else if (name == "vocab") {
-                reader.beginObject()
-                while (reader.hasNext()) {
-                    val token = reader.nextName()
-                    val id = reader.nextLong()
-                    vocabMap[token] = id
-                }
-                reader.endObject()
-            } else {
-                reader.skipValue()
+                else -> reader.skipValue()
             }
         }
         reader.endObject()
     }
 
-    fun tokenizeText(text: String, maxLen: Int): LongArray {
+    private fun encodeTokens(text: String): List<Long> {
         ensureVocabLoaded()
-        val tokens = LongArray(maxLen) { 1L } // Pad with 1L (<|padding|>)
         if (vocabMap.isEmpty()) {
-            // Calibrated fallback: token bounds when vocabulary file is absent
-            tokens[0] = 0L // [CLS]
-            val words = text.split(Regex("\\s+"))
-            var idx = 1
-            for (w in words) {
-                if (idx >= maxLen - 1) break
-                tokens[idx++] = (w.hashCode().toLong() and 0x7FFFFFFF) % 30000L + 2L
+            return text.split(Regex("\\s+")).filter { it.isNotBlank() }.map { w ->
+                (w.hashCode().toLong() and 0x7FFFFFFF) % 30000L + 2L
             }
-            tokens[idx] = 2L // [SEP]
-            return tokens
         }
-
-        val clsId = vocabMap["<s>"] ?: vocabMap["[CLS]"] ?: 0L
-        val sepId = vocabMap["</s>"] ?: vocabMap["[SEP]"] ?: 2L
-        val unkId = vocabMap["<unk>"] ?: vocabMap["[UNK]"] ?: 3L
-
-        tokens[0] = clsId
-        var tokenIdx = 1
-
+        val unkId = vocabMap["[UNK]"] ?: vocabMap["<unk>"] ?: 50280L
+        val out = ArrayList<Long>()
         val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
         for (i in words.indices) {
-            if (tokenIdx >= maxLen - 1) break
             val word = words[i]
-            // ModernBERT BPE uses "Ġ" prefix for leading spaces
             val tokenWithSpace = "Ġ$word"
-            if (vocabMap.containsKey(tokenWithSpace)) {
-                tokens[tokenIdx++] = vocabMap[tokenWithSpace]!!
+            val candidate = if (i > 0 || text.startsWith(" ")) tokenWithSpace else word
+            if (vocabMap.containsKey(candidate)) {
+                out.add(vocabMap[candidate]!!)
                 continue
             } else if (vocabMap.containsKey(word)) {
-                tokens[tokenIdx++] = vocabMap[word]!!
+                out.add(vocabMap[word]!!)
                 continue
             }
-
-            // Subword greedy decomposition
             var start = 0
-            val prefixWord = if (i > 0) tokenWithSpace else word
-            while (start < prefixWord.length && tokenIdx < maxLen - 1) {
-                var end = prefixWord.length
+            while (start < candidate.length) {
+                var end = candidate.length
                 var matched = false
                 while (end > start) {
-                    val sub = prefixWord.substring(start, end)
+                    val sub = candidate.substring(start, end)
                     if (vocabMap.containsKey(sub)) {
-                        tokens[tokenIdx++] = vocabMap[sub]!!
+                        out.add(vocabMap[sub]!!)
                         start = end
                         matched = true
                         break
@@ -544,12 +661,31 @@ class LayaEngine private constructor(private val context: Context?) {
                     end--
                 }
                 if (!matched) {
-                    tokens[tokenIdx++] = unkId
+                    out.add(unkId)
                     start++
                 }
             }
         }
+        return out
+    }
 
+    fun tokenizeText(text: String, maxLen: Int): LongArray {
+        ensureVocabLoaded()
+        val padId = vocabMap["[PAD]"] ?: vocabMap["<|padding|>"] ?: 1L
+        val clsId = vocabMap["[CLS]"] ?: vocabMap["<s>"] ?: 50281L
+        val sepId = vocabMap["[SEP]"] ?: vocabMap["</s>"] ?: 50282L
+
+        val tokens = LongArray(maxLen) { padId }
+        if (maxLen <= 0) return tokens
+        tokens[0] = clsId
+        if (maxLen == 1) return tokens
+
+        val encoded = encodeTokens(text)
+        var tokenIdx = 1
+        for (id in encoded) {
+            if (tokenIdx >= maxLen - 1) break
+            tokens[tokenIdx++] = id
+        }
         if (tokenIdx < maxLen) {
             tokens[tokenIdx] = sepId
         }

@@ -65,7 +65,7 @@ class TaskManagerViewModel(
 
     init {
         loadTasks()
-        viewModelScope.launch {
+        viewModelScope.launch(ioDispatcher) {
             com.aistudio.dexter.data.repository.DexterRepository.dataRevision.collectLatest {
                 loadTasks()
             }

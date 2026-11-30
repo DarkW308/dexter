@@ -40,6 +40,7 @@ class DexterSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
 
     var onSpeechResult: ((String) -> Unit)? = null
     var onSpeechError: ((String) -> Unit)? = null
+    var onSpeechErrorWithCode: ((Int, String) -> Unit)? = null
 
     init {
         try {
@@ -174,11 +175,13 @@ class DexterSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
         if (!SpeechRecognizer.isRecognitionAvailable(context)) {
             _orbState.value = OrbVisualState.IDLE
             DexterVoiceService.resumeWakeWordListening()
+            diag.lastErrorCode = -1
             diag.lastErrorMessage = "Speech recognizer service unavailable on this device."
             _latestDiagnostics.value = diag.copy()
             val msg = "Speech recognizer service unavailable on this device. You can tap the sample commands or type below."
             Log.w("DexterSTTDiagnostics", msg)
             onSpeechError?.invoke(msg)
+            onSpeechErrorWithCode?.invoke(-1, msg)
             return
         }
 
@@ -197,12 +200,10 @@ class DexterSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_CALLING_PACKAGE, context.packageName)
-                putExtra(RecognizerIntent.EXTRA_LANGUAGE, currentLocale.toString())
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, languageTag)
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_PREFERENCE, languageTag)
-                putExtra("android.speech.extra.PREFER_OFFLINE", true)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 3)
-                putExtra("android.speech.extra.DICTATION_MODE", true)
 
                 // Extended silence timeouts so users have plenty of time to speak naturally
                 putExtra(RecognizerIntent.EXTRA_SPEECH_INPUT_MINIMUM_LENGTH_MILLIS, 3500L)
@@ -292,6 +293,7 @@ class DexterSpeechManager(private val context: Context) : TextToSpeech.OnInitLis
                     _orbState.value = OrbVisualState.IDLE
                     _rmsVolume.value = 0f
                     onSpeechError?.invoke(message)
+                    onSpeechErrorWithCode?.invoke(error, message)
                 }
 
                 override fun onResults(results: Bundle?) {

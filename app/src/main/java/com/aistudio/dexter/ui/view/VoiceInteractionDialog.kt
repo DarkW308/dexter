@@ -34,6 +34,7 @@ class VoiceInteractionDialog(
     private lateinit var binding: DialogVoiceInteractionBinding
     private val dialogScope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var pendingDestructiveAction: ActionContract? = null
+    private var autoSystemFallbackAttempted = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -62,6 +63,7 @@ class VoiceInteractionDialog(
         }
 
         binding.dialogVoiceOrb.onTap = {
+            autoSystemFallbackAttempted = false
             if (speechManager.orbState.value == OrbVisualState.LISTENING) {
                 speechManager.stopListening()
             } else {
@@ -70,6 +72,7 @@ class VoiceInteractionDialog(
         }
 
         binding.dialogVoiceOrb.onLongPress = {
+            autoSystemFallbackAttempted = false
             speechManager.startListening()
         }
 
@@ -284,12 +287,27 @@ class VoiceInteractionDialog(
             processUserText(recognizedText)
         }
 
-        speechManager.onSpeechError = { errorMsg ->
+        speechManager.onSpeechErrorWithCode = { errorCode, errorMsg ->
             dialogScope.launch(Dispatchers.Main) {
                 binding.stateLabel.text = "Voice Assistant Ready"
                 binding.transcriptText.text = errorMsg
                 binding.audioIndicator.visibility = View.GONE
                 binding.btnQuickSystemVoice.visibility = View.VISIBLE
+
+                val shouldAutoFallback = errorCode in setOf(
+                    -1,
+                    android.speech.SpeechRecognizer.ERROR_CLIENT,
+                    android.speech.SpeechRecognizer.ERROR_NETWORK,
+                    android.speech.SpeechRecognizer.ERROR_NETWORK_TIMEOUT,
+                    android.speech.SpeechRecognizer.ERROR_SERVER,
+                    android.speech.SpeechRecognizer.ERROR_AUDIO,
+                    android.speech.SpeechRecognizer.ERROR_RECOGNIZER_BUSY
+                )
+                if (shouldAutoFallback && !autoSystemFallbackAttempted && onLaunchSystemVoice != null) {
+                    autoSystemFallbackAttempted = true
+                    binding.transcriptText.text = "Opening Android system voice input..."
+                    onLaunchSystemVoice.invoke()
+                }
             }
         }
     }

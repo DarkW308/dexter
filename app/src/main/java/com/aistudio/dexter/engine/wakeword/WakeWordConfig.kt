@@ -10,6 +10,7 @@ object WakeWordConfig {
 
     val SUPPORTED_KEYWORDS = listOf(
         KEYWORD_HEY_DEXTER,
+        KEYWORD_DEXTER,
         KEYWORD_BUDDY
     )
 

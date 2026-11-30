@@ -84,5 +84,13 @@ class DexterDualEngineTest {
         val autoCorrected = pastAlarm + 24 * 60 * 60 * 1000L
         assertTrue(autoCorrected > System.currentTimeMillis())
     }
+
+    @Test
+    fun testLayaTokenizerPreservesBoundsAndSpecialTokens() {
+        val tokens = laya.tokenizeText("add task buy milk", 32)
+        assertEquals(32, tokens.size)
+        assertEquals(50281L, tokens[0]) // [CLS]
+        assertTrue(tokens.contains(50282L)) // [SEP]
+    }
 }
 
