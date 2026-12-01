@@ -82,7 +82,7 @@ android {
     }
 
     androidResources {
-        noCompress.addAll(listOf("onnx", "cact"))
+        noCompress.addAll(listOf("onnx", "cact", "gguf"))
     }
 
     testOptions {
@@ -107,6 +107,7 @@ dependencies {
     implementation(libs.okhttp)
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.onnxruntime.android)
+    implementation(libs.smollm)
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")
 }

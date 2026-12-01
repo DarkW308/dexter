@@ -140,7 +140,22 @@ class VoiceInteractionDialog(
             processUserText("Pending tasks")
         }
 
-        // Speech Diagnostics Controls
+        // Speech Diagnostics & Future-Bug Flagging Controls
+        binding.btnFlagBug.setOnClickListener {
+            val dbHelper = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context)
+            val flagged = VoiceDebugTraceStore.markLatestFlagged(dbHelper)
+            val reportText = flagged?.formatReport() ?: speechManager.latestDiagnostics.value.formatDiagnosticReport()
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? android.content.ClipboardManager
+            clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Dexter Voice Trace", reportText))
+            binding.diagnosticsCard.visibility = View.VISIBLE
+            binding.diagnosticsReportText.text = reportText
+            android.widget.Toast.makeText(
+                context,
+                if (flagged != null) "Flagged & copied voice trace to clipboard!" else "Diagnostics copied to clipboard!",
+                android.widget.Toast.LENGTH_SHORT
+            ).show()
+        }
+
         binding.btnDiagnostics.setOnClickListener {
             if (binding.diagnosticsCard.visibility == View.VISIBLE) {
                 binding.diagnosticsCard.visibility = View.GONE
@@ -344,10 +359,13 @@ class VoiceInteractionDialog(
 
                 if (harnessResult.requiresUserConfirmation) {
                     val prompt = harnessResult.confirmationPrompt ?: "Proceed with this change? Confirm?"
+                    pendingDestructiveAction = harnessResult.pendingActionContract
                     binding.confirmationCard.visibility = View.VISIBLE
                     binding.confirmationPromptText.text = prompt
+                    binding.responseText.text = prompt
                     speechManager.speak(prompt)
                 } else {
+                    binding.responseText.text = harnessResult.summaryText
                     speechManager.speak(harnessResult.summaryText)
                     onActionCompleted?.invoke(harnessResult.summaryText)
 
@@ -380,7 +398,13 @@ class VoiceInteractionDialog(
 
     private fun executeAction(action: ActionContract) {
         dialogScope.launch {
-            val result = actionExecutor.executeContract(action)
+            val result = withContext(Dispatchers.IO) {
+                actionExecutor.executeContract(action)
+            }
+            if (result.success) {
+                com.aistudio.dexter.data.repository.DexterRepository.notifyDataChanged()
+            }
+            binding.responseText.text = result.message
             speechManager.speak(result.message)
             onActionCompleted?.invoke(result.message)
         }

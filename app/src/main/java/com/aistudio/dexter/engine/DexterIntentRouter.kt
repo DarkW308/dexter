@@ -102,6 +102,86 @@ object DexterIntentRouter {
         return pattern.matcher(input).replaceFirst("").trim()
     }
 
+    private val NUMBER_WORD_MAP = mapOf(
+        "zero" to 0L, "one" to 1L, "two" to 2L, "three" to 3L, "four" to 4L,
+        "five" to 5L, "six" to 6L, "seven" to 7L, "eight" to 8L, "nine" to 9L,
+        "ten" to 10L, "eleven" to 11L, "twelve" to 12L, "thirteen" to 13L, "fourteen" to 14L,
+        "fifteen" to 15L, "sixteen" to 16L, "seventeen" to 17L, "eighteen" to 18L, "nineteen" to 19L,
+        "twenty" to 20L, "thirty" to 30L, "forty" to 40L, "fifty" to 50L,
+        "sixty" to 60L, "seventy" to 70L, "eighty" to 80L, "ninety" to 90L
+    )
+
+    private val SCALE_WORD_MAP = mapOf(
+        "hundred" to 100L, "thousand" to 1000L, "lakh" to 100000L, "lakhs" to 100000L
+    )
+
+    /**
+     * Converts spoken English number phrases ("fifty", "twenty five", "two hundred", "one thousand five hundred")
+     * into digits while preserving surrounding command wording intact.
+     */
+    fun replaceSpokenNumbers(input: String): String {
+        val singleNum = "(?:zero|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety)"
+        val scaleNum = "(?:hundred|thousand|lakhs?)"
+        val numberPhraseRegex = Pattern.compile(
+            "\\b(?:(?:$singleNum(?:[\\s-]+$singleNum)*)(?:[\\s-]+$scaleNum(?:[\\s-]+(?:and[\\s-]+)?(?:$singleNum(?:[\\s-]+$singleNum)*)(?:[\\s-]+$scaleNum)*)?)*|$scaleNum(?:[\\s-]+(?:and[\\s-]+)?$singleNum(?:[\\s-]+$singleNum)*)?)\\b",
+            Pattern.CASE_INSENSITIVE
+        )
+        val matcher = numberPhraseRegex.matcher(input)
+        val sb = StringBuffer()
+        while (matcher.find()) {
+            val phrase = matcher.group()
+            val value = parseSpokenNumberPhrase(phrase)
+            if (value != null) {
+                matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(value.toString()))
+            }
+        }
+        matcher.appendTail(sb)
+        return sb.toString()
+    }
+
+    private fun parseSpokenNumberPhrase(phrase: String): Long? {
+        val words = phrase.lowercase().split(Regex("[\\s-]+")).filter { it.isNotBlank() && it != "and" }
+        if (words.isEmpty()) return null
+        // Avoid replacing standalone scale words like "hundred" with 0 unless preceded/paired or valid
+        var total = 0L
+        var current = 0L
+        var matchedAny = false
+        for (w in words) {
+            val unit = NUMBER_WORD_MAP[w]
+            if (unit != null) {
+                current += unit
+                matchedAny = true
+            } else {
+                val scale = SCALE_WORD_MAP[w] ?: return null
+                if (scale == 100L) {
+                    current = (if (current == 0L) 1L else current) * 100L
+                } else {
+                    total += (if (current == 0L) 1L else current) * scale
+                    current = 0L
+                }
+                matchedAny = true
+            }
+        }
+        return if (matchedAny) total + current else null
+    }
+
+    /**
+     * Pre-normalization pass for raw STT transcripts:
+     * 1. Strips wake words ("Hey Dexter", "Alexa", "buddy")
+     * 2. Strips polite conversational filler prefixes ("please", "can you", "could you", "i want to")
+     * 3. Normalizes spoken number words ("fifty" -> "50", "two hundred" -> "200")
+     */
+    fun normalizeSpokenText(rawInput: String): String {
+        var text = stripWakeWord(rawInput).trim()
+        if (text.isBlank()) return ""
+        text = text.replace(
+            Regex("^(?:please|can you please|can you|could you please|could you|would you please|would you|kindly|i want to|i'd like to|i would like to|help me to|help me)\\s+", RegexOption.IGNORE_CASE),
+            ""
+        ).trim()
+        text = replaceSpokenNumbers(text)
+        return text.replace(Regex("\\s+"), " ").trim()
+    }
+
     fun splitCompoundCommand(text: String): List<String> {
         val connectors = listOf(
             " and then ", " and also ", " and ", " then ",
@@ -121,7 +201,7 @@ object DexterIntentRouter {
     }
 
     fun parse(rawInput: String): ParsedIntent {
-        val text = stripWakeWord(rawInput)
+        val text = normalizeSpokenText(rawInput)
         if (text.isBlank()) {
             return ParsedIntent("EMPTY", isNegationOrClarification = true)
         }
@@ -191,8 +271,22 @@ object DexterIntentRouter {
             return ParsedIntent("DAILY_BRIEFING")
         }
 
+        // 3b. Explicit Task Creation Precedence:
+        // Commands starting explicitly with "create a task...", "add task..." win over incidental nouns ("book", "reading", "call") in other segments.
+        if (lower.matches(Regex("^(?:create|add|ad|crate|new|make)\\s+(?:a\\s+|an\\s+|new\\s+)?(?:task|to-?do|todo)\\b.*"))) {
+            val explicitTask = extractTaskCreation(text)
+            if (explicitTask != null) {
+                return ParsedIntent(
+                    intent = "CREATE_TASK",
+                    parameters = mapOf("title" to explicitTask.first, "priority" to explicitTask.second)
+                )
+            }
+        }
+
         // 4. Complete All Tasks
-        if (lower.contains("complete all") || lower.contains("finish all") || lower.contains("mark all tasks complete") || lower.contains("complete everything")) {
+        if (lower.contains("complete all") || lower.contains("finish all") || lower.contains("complete everything") ||
+            Regex("\\b(?:mark|set|complete|finish)\\s+all\\s+(?:pending\\s+|my\\s+|the\\s+)?tasks\\s*(?:complete|completed|done|finished)?\\b").containsMatchIn(lower)
+        ) {
             return ParsedIntent(
                 intent = "COMPLETE_ALL_TASKS",
                 requiresConfirmation = true,
@@ -281,7 +375,9 @@ object DexterIntentRouter {
             )
         }
 
-        if (lower.contains("cancel alarms") || lower.contains("cancel all reminders") || lower.contains("turn off my alarms") || lower.contains("turn off alarms")) {
+        if (lower.contains("cancel alarms") || lower.contains("cancel all reminders") || lower.contains("turn off my alarms") || lower.contains("turn off alarms") ||
+            Regex("\\b(?:cancel|delete|clear|remove|turn off)\\s+all\\s+(?:my\\s+|active\\s+|the\\s+)?(?:alarms|reminders)\\b").containsMatchIn(lower)
+        ) {
             return ParsedIntent(
                 intent = "CANCEL_ALARMS",
                 requiresConfirmation = true,
@@ -631,9 +727,9 @@ object DexterIntentRouter {
         }
 
         // 2. Check for Expense / Debit expressions:
-        // "spent 45 in traveling", "spent 350 on lunch", "paid 1200 for electricity", "bought groceries for 500", "500 bucks on fuel"
+        // "spent 45 in traveling", "spent 50 rupees on tea", "paid 1200 for electricity", "500 bucks on fuel"
         val expenseRegex = Pattern.compile(
-            "(?:spent|paid|spend|log expense|bought|purchased|deducted)\\s+(?:rs\\.?|inr|₹)?\\s*(\\d+(?:\\.\\d+)?)\\s*(k|thousand|lakh|bucks|rupees)?\\s*(?:on|for|in|towards|at|during)?\\s*(.+)?",
+            "(?:spent|paid|spend|log expense|bought|purchased|deducted)\\s+(?:rs\\.?|inr|₹|\\$)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:(k|thousand|lakh)\\s*)?(?:rupees?|rs\\.?|inr|₹|bucks|dollars?)?\\s*(?:on|for|in|towards|at|during)?\\s*(.+)?",
             Pattern.CASE_INSENSITIVE
         )
         val mExpense = expenseRegex.matcher(trimmed)
@@ -658,9 +754,9 @@ object DexterIntentRouter {
             )
         }
 
-        // "paid electricity 1200" or "paid rent 15000"
+        // "I bought groceries for 200", "paid electricity 1200", "ordered coffee for 150 rupees"
         val paidNounRegex = Pattern.compile(
-            "^(?:paid|spent)\\s+(.+?)\\s+(?:of\\s+|for\\s+|rs\\.?|inr|₹)\\s*(\\d+(?:\\.\\d+)?)\\s*(k|thousand|lakh|bucks|rupees)?$",
+            "^(?:i\\s+|we\\s+)?(?:paid|spent|bought|purchased|ordered|got)\\s+(.+?)\\s+(?:for|at|of|rs\\.?|inr|₹)\\s*(?:rs\\.?|inr|₹|\\$)?\\s*(\\d+(?:\\.\\d+)?)\\s*(?:(k|thousand|lakh)\\s*)?(?:bucks|rupees?|rs\\.?|inr|₹|dollars?)?$",
             Pattern.CASE_INSENSITIVE
         )
         val mPaidNoun = paidNounRegex.matcher(trimmed)
@@ -954,7 +1050,56 @@ object DexterIntentRouter {
         }.replaceFirstChar { it.uppercase() }
     }
 
+    fun extractReminderPublic(text: String): Pair<String, Long>? = extractReminder(text)
+
+    private fun computeNaturalDayWindowEpochMs(phrase: String): Long {
+        val lower = phrase.lowercase().trim()
+        val cal = java.util.Calendar.getInstance()
+        val nowMs = System.currentTimeMillis()
+        cal.timeInMillis = nowMs
+        val isTomorrow = lower.contains("tomorrow")
+        if (isTomorrow) {
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+        }
+        val (hour24, minute) = when {
+            lower.contains("morning") -> 8 to 0
+            lower.contains("afternoon") -> 14 to 0
+            lower.contains("evening") -> 18 to 0
+            lower.contains("night") || lower.contains("tonight") -> 21 to 0
+            else -> 9 to 0
+        }
+        cal.set(java.util.Calendar.HOUR_OF_DAY, hour24)
+        cal.set(java.util.Calendar.MINUTE, minute)
+        cal.set(java.util.Calendar.SECOND, 0)
+        cal.set(java.util.Calendar.MILLISECOND, 0)
+        if (!isTomorrow && cal.timeInMillis <= nowMs) {
+            cal.add(java.util.Calendar.DAY_OF_YEAR, 1)
+        }
+        return cal.timeInMillis
+    }
+
     private fun extractReminder(text: String): Pair<String, Long>? {
+        // 0. Natural Day/Time-of-day: "remind me tomorrow morning to call mom", "remind me tonight to take meds"
+        val natTimeFirst = Pattern.compile(
+            "(?:remind me|set a reminder|set an? alarm|alert me)\\s+(?:for\\s+|on\\s+)?(tomorrow(?:\\s+(?:morning|afternoon|evening|night))?|tonight|this evening|this morning|today morning|today evening)\\s+(?:regarding|about|for|to)\\s+(.+)",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(text.trim())
+        if (natTimeFirst.find()) {
+            val timePhrase = natTimeFirst.group(1) ?: "tomorrow morning"
+            val label = cleanReminderLabel(natTimeFirst.group(2) ?: "Reminder")
+            return Pair(label, computeNaturalDayWindowEpochMs(timePhrase))
+        }
+
+        val natActionFirst = Pattern.compile(
+            "(?:remind me to|set a reminder to)\\s+(.+?)\\s+(tomorrow(?:\\s+(?:morning|afternoon|evening|night))?|tonight|this evening|this morning)$",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(text.trim())
+        if (natActionFirst.find()) {
+            val label = cleanReminderLabel(natActionFirst.group(1) ?: "Reminder")
+            val timePhrase = natActionFirst.group(2) ?: "tomorrow morning"
+            return Pair(label, computeNaturalDayWindowEpochMs(timePhrase))
+        }
+
         // 1. Relative: "remind me in 30 minutes to take medicine", "in 1 hour about meeting"
         val relPattern = Pattern.compile("(?:remind me in|alert me in|in)\\s+(\\d+)\\s*(minute|minutes|min|mins|hour|hours)\\s+(?:to\\s+|about\\s+|for\\s+|regarding\\s+)?(.+)", Pattern.CASE_INSENSITIVE)
         val mRel = relPattern.matcher(text)
@@ -1034,6 +1179,9 @@ object DexterIntentRouter {
     fun isInterrogativeQuery(rawInput: String): Boolean {
         val lower = stripWakeWord(rawInput).lowercase().trim()
         if (rawInput.trim().endsWith("?")) return true
+        if (lower.matches(Regex("^(?:create|add|ad|crate|new|make|mark|complete|finish|delete|cancel)\\b.*"))) {
+            return false
+        }
         return lower.startsWith("what") || lower.startsWith("which") ||
                 lower.startsWith("how") || lower.startsWith("when") ||
                 lower.startsWith("where") || lower.startsWith("who") ||
@@ -1511,8 +1659,9 @@ object DexterIntentRouter {
         else if (lower.contains("low priority")) priority = Priority.LOW
 
         val patterns = listOf(
-            "^(?:create a task to|create task to|create task|add a task to|add task|ad task|crate task|new task|make task|task:?|add)\\s+(.+?)(?:\\s+to my tasks)?$",
-            "^(?:remind me to|i need to|todo:?)\\s+(.+)$",
+            "^(?:create|add|ad|crate|new|make)\\s+(?:a\\s+|an\\s+|new\\s+)?task(?:\\s+(?:about|for|to|on|regarding|called|named|titled|:))?\\s+(.+?)(?:\\s+to my tasks)?$",
+            "^(?:task:?|add)\\s+(.+?)(?:\\s+to my tasks)?$",
+            "^(?:remind me to|i need to|i have to|todo:?)\\s+(.+)$",
             // Chinese patterns
             "^(?:新建任务|添加任务|记下任务|创建任务|新任务|任务)\\s*[:：]?\\s*(.+)$",
             // Russian patterns
@@ -1641,11 +1790,11 @@ object DexterIntentRouter {
             val energy = p.group(2)?.trim()?.replaceFirstChar { it.uppercase() } ?: "Medium"
             return MoodMatch(mood = mood, energyLevel = energy)
         }
-        val pFeeling = Pattern.compile("^(?:feeling|i am feeling)\\s+(great|tired|happy|sad|stressed|calm|exhausted|awesome|energetic|anxious|motivated)$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
+        val pFeeling = Pattern.compile("^(?:feeling|i am feeling|i'm feeling)\\s+(great|tired|happy|sad|stressed|calm|exhausted|awesome|energetic|energized|anxious|motivated|focused|good|low)(?:\\b.*)?$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
         if (pFeeling.find()) {
             val mood = pFeeling.group(1)?.trim()?.replaceFirstChar { it.uppercase() } ?: "Reflective"
-            val energy = if (mood in listOf("Tired", "Exhausted", "Sad")) "Low" else "High"
-            return MoodMatch(mood = mood, energyLevel = energy)
+            val energy = if (mood in listOf("Tired", "Exhausted", "Sad", "Low")) "Low" else "High"
+            return MoodMatch(mood = mood, energyLevel = energy, note = trimmed)
         }
         return null
     }
@@ -1684,7 +1833,7 @@ object DexterIntentRouter {
 
     fun extractIntakeCapture(text: String): CaptureMatch? {
         val trimmed = text.trim()
-        val p = Pattern.compile("^(?:capture note|quick capture|intake note|capture idea|raw capture)\\s+(.+)$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
+        val p = Pattern.compile("^(?:capture note|quick capture|intake note|capture idea|capture thought|raw capture)\\s+(?:about\\s+)?(.+)$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
         if (p.find()) {
             val note = p.group(1)?.trim() ?: return null
             return CaptureMatch(noteText = note)

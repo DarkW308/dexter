@@ -9,7 +9,7 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
 
     companion object {
         const val DATABASE_NAME = "dexter.db"
-        const val DATABASE_VERSION = 4
+        const val DATABASE_VERSION = 5
         private const val TAG = "DexterDatabaseHelper"
 
         @Volatile
@@ -361,6 +361,25 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
                     snapshot_json TEXT NOT NULL,
                     created_at INTEGER NOT NULL,
                     expires_at INTEGER NOT NULL
+                )
+            """)
+
+            // Infrastructure: Voice Debug Trace Table (for Future-Bug Diagnostic system)
+            db.execSQL("""
+                CREATE TABLE IF NOT EXISTS voice_debug_log (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    raw_transcript TEXT NOT NULL,
+                    normalized_text TEXT NOT NULL,
+                    tier_used TEXT NOT NULL,
+                    matched_rule_or_model TEXT NOT NULL,
+                    extracted_slots TEXT NOT NULL DEFAULT '{}',
+                    validator_status TEXT NOT NULL DEFAULT 'OK',
+                    final_intent TEXT NOT NULL DEFAULT 'UNKNOWN',
+                    success INTEGER NOT NULL DEFAULT 0,
+                    summary_text TEXT NOT NULL DEFAULT '',
+                    latency_ms INTEGER NOT NULL DEFAULT 0,
+                    is_flagged INTEGER NOT NULL DEFAULT 0,
+                    timestamp_ms INTEGER NOT NULL DEFAULT (strftime('%s', 'now') * 1000)
                 )
             """)
 
@@ -827,6 +846,41 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
             }
         } finally {
             db.endTransaction()
+        }
+    }
+
+    fun insertVoiceDebugTrace(trace: com.aistudio.dexter.engine.VoiceExecutionTrace) {
+        try {
+            val db = writableDatabase
+            val slotsJson = org.json.JSONObject(trace.extractedSlots).toString()
+            val cv = android.content.ContentValues().apply {
+                put("raw_transcript", trace.rawTranscript)
+                put("normalized_text", trace.normalizedText)
+                put("tier_used", trace.tierUsed)
+                put("matched_rule_or_model", trace.matchedRuleOrModel)
+                put("extracted_slots", slotsJson)
+                put("validator_status", trace.validatorStatus)
+                put("final_intent", trace.finalIntent)
+                put("success", if (trace.success) 1 else 0)
+                put("summary_text", trace.summaryText)
+                put("latency_ms", trace.latencyMs)
+                put("is_flagged", if (trace.isFlagged) 1 else 0)
+                put("timestamp_ms", trace.timestampMs)
+            }
+            db.insert("voice_debug_log", null, cv)
+            db.execSQL("DELETE FROM voice_debug_log WHERE id NOT IN (SELECT id FROM voice_debug_log ORDER BY id DESC LIMIT 100)")
+        } catch (e: Exception) {
+            Log.w(TAG, "Notice logging voice_debug_log: ${e.message}")
+        }
+    }
+
+    fun flagLatestVoiceDebugTrace() {
+        try {
+            writableDatabase.execSQL(
+                "UPDATE voice_debug_log SET is_flagged = 1 WHERE id = (SELECT MAX(id) FROM voice_debug_log)"
+            )
+        } catch (e: Exception) {
+            Log.w(TAG, "Notice flagging voice_debug_log: ${e.message}")
         }
     }
 }

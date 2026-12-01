@@ -56,6 +56,8 @@ class LayaEngine private constructor(private val context: Context?) {
     private var ortEnv: OrtEnvironment? = null
     private var session: OrtSession? = null
     private val isModelLoaded = AtomicBoolean(false)
+    @Volatile
+    private var lastInitError: String? = null
     private var idleJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
@@ -90,6 +92,11 @@ class LayaEngine private constructor(private val context: Context?) {
             }
 
             if (!isValidModelFile(modelFile)) {
+                lastInitError = if (!modelFile.exists()) {
+                    "Model missing at ${modelFile.absolutePath}"
+                } else {
+                    "Incomplete or placeholder ONNX file (${modelFile.length()} bytes) at ${modelFile.absolutePath}"
+                }
                 Log.i(TAG, "Laya ONNX model absent, incomplete, or corrupted at ${modelFile.absolutePath}. Active semantic tokenizer fallback ready.")
                 return
             }
@@ -111,8 +118,10 @@ class LayaEngine private constructor(private val context: Context?) {
 
             session = ortEnv?.createSession(modelFile.absolutePath, opts)
             isModelLoaded.set(true)
+            lastInitError = null
             Log.i(TAG, "Laya INT8 ONNX Session loaded successfully via mmap (${modelFile.length() / (1024 * 1024)} MB)")
         } catch (e: Throwable) {
+            lastInitError = "${e::class.java.simpleName}: ${e.message ?: "Unknown ONNX init error"}"
             Log.w(TAG, "Laya ONNX session init notice: ${e.message}. Using calibrated fallback.", e)
             isModelLoaded.set(false)
         }
@@ -123,7 +132,7 @@ class LayaEngine private constructor(private val context: Context?) {
      */
     fun classify(rawInput: String): LayaDecisionResult {
         resetIdleTimer()
-        val text = DexterIntentRouter.stripWakeWord(rawInput).trim()
+        val text = DexterIntentRouter.normalizeSpokenText(rawInput)
         val lower = text.lowercase()
 
         // 1. Long-Form Planning & Generative Task Decomposition Check
@@ -137,6 +146,7 @@ class LayaEngine private constructor(private val context: Context?) {
         }
 
         // 2. If ONNX Session is resident, evaluate via 5-input Laya neural decision head
+        //    (strictly gated so un-finetuned logits cannot overwrite intents or run with missing slots)
         if (isModelLoaded.get() && session != null) {
             try {
                 val onnxResult = runOnnxInference(text, lower)
@@ -205,25 +215,16 @@ class LayaEngine private constructor(private val context: Context?) {
         val segment: Int
     )
 
-    private fun runOnnxInference(text: String, lower: String): LayaDecisionResult? {
+    private fun runRawChoiceForward(
+        text: String,
+        options: List<LayaChoiceOption>,
+        maxLen: Int
+    ): FloatArray? {
         val sess = session ?: return null
         val env = ortEnv ?: return null
         ensureVocabLoaded()
 
-        val options = listOf(
-            LayaChoiceOption("create_task", "add a todo task or action item", "CREATE_TASK", 1),
-            LayaChoiceOption("log_expense", "record money spent or earned", "LOG_EXPENSE", 4),
-            LayaChoiceOption("create_alarm", "set a timed alarm or reminder", "CREATE_ALARM", 6),
-            LayaChoiceOption("log_journal", "write a diary reflection or personal note", "LOG_JOURNAL", 5),
-            LayaChoiceOption("list_tasks", "check or search pending tasks", "LIST_PENDING_TASKS", 1),
-            LayaChoiceOption("summarize_expenses", "check spending or budget totals", "SUMMARIZE_EXPENSES", 4),
-            LayaChoiceOption("daily_briefing", "get daily briefing or schedule", "DAILY_BRIEFING", 14),
-            LayaChoiceOption("create_goal", "set a target or personal goal", "CREATE_GOAL", 3),
-            LayaChoiceOption("log_interaction", "log a call or meeting with a person", "LOG_INTERACTION", 8),
-            LayaChoiceOption("synthesize_reply", "ask a general question or request advice", "SYNTHESIZE_REPLY", 1)
-        )
-
-        val (inputIds, markerPositions) = buildChoiceSequence(text, options, maxLen = 256)
+        val (inputIds, markerPositions) = buildChoiceSequence(text, options, maxLen = maxLen)
         if (markerPositions.size != options.size) return null
 
         val seqShape = longArrayOf(1, inputIds.size.toLong())
@@ -233,10 +234,6 @@ class LayaEngine private constructor(private val context: Context?) {
         val markerMask = Array(1) { BooleanArray(markerPosArray.size) { true } }
         val qtypeArray = longArrayOf(0L) // 0 = "choice" question type
         val qtypeShape = longArrayOf(1)
-
-        val isDestructive = lower.contains("delete all") || lower.contains("clear all") ||
-                lower.contains("cancel all alarms") || lower.contains("wipe")
-        val targetRisk = if (isDestructive) "DESTRUCTIVE" else "SAFE"
 
         // STRICT LEAK-FREE TENSOR MANAGEMENT: Guarantee all 5 native input tensors and results are closed
         return OnnxTensor.createTensor(env, LongBuffer.wrap(inputIds), seqShape).use { inputTensor ->
@@ -252,47 +249,119 @@ class LayaEngine private constructor(private val context: Context?) {
                                 "qtype" to qtypeTensor
                             )
                             sess.run(inputs).use { results ->
-                                val outTensor = (results.firstOrNull()?.value as? OnnxTensor) ?: return@use null
+                                val outTensor = ((results.firstOrNull()?.value as? OnnxTensor) ?: (results[0] as? OnnxTensor)) ?: return@use null
                                 val fb = outTensor.floatBuffer ?: return@use null
                                 val raw = FloatArray(fb.remaining())
                                 fb.get(raw)
-                                val count = minOf(options.size, raw.size)
-                                if (count <= 0) return@use null
-
-                                val logits = raw.copyOfRange(0, count)
-                                val (bestIdx, confidence) = scoreChoiceLogits(logits)
-                                val chosen = options[bestIdx]
-
-                                // Bridge Model 1 (Laya Segment Routing) -> Slot Extraction / Model 2 (Needle3)
-                                val ruleSlots = runCalibratedSlotFilling(text, lower).slots
-                                val mergedSlots = ruleSlots.toMutableMap()
-                                val ctx = context
-                                if (ctx != null && mergedSlots.isEmpty()) {
-                                    val needleSlots = Needle3Engine.getInstance(ctx)
-                                        .extractStructuredSlots(text, chosen.segment)
-                                    mergedSlots.putAll(needleSlots.parameters)
-                                }
-                                if (chosen.intent == "SYNTHESIZE_REPLY" && !mergedSlots.containsKey("query")) {
-                                    mergedSlots["query"] = text
-                                }
-
-                                val mode = if (chosen.intent == "SYNTHESIZE_REPLY") "SYNTHESIZE_REPLY" else "DIRECT_ACTION"
-                                LayaDecisionResult(
-                                    intent = chosen.intent,
-                                    confidence = confidence,
-                                    slots = mergedSlots,
-                                    targetSegment = chosen.segment,
-                                    topSegments = listOf(chosen.segment),
-                                    intentMode = mode,
-                                    riskLevel = targetRisk,
-                                    explanation = "Laya 5-tensor choice decision (${chosen.key})",
-                                    isModelBacked = true
-                                )
+                                raw
                             }
                         }
                     }
                 }
             }
+        }
+    }
+
+    private fun runOnnxInference(text: String, lower: String): LayaDecisionResult? {
+        val options = listOf(
+            LayaChoiceOption("create_task", "add a todo task or action item", "CREATE_TASK", 1),
+            LayaChoiceOption("log_expense", "record money spent or earned", "LOG_EXPENSE", 4),
+            LayaChoiceOption("create_alarm", "set a timed alarm or reminder", "CREATE_ALARM", 6),
+            LayaChoiceOption("log_journal", "write a diary reflection or personal note", "LOG_JOURNAL", 5),
+            LayaChoiceOption("list_tasks", "check or search pending tasks", "LIST_PENDING_TASKS", 1),
+            LayaChoiceOption("summarize_expenses", "check spending or budget totals", "SUMMARIZE_EXPENSES", 4),
+            LayaChoiceOption("daily_briefing", "get daily briefing or schedule", "DAILY_BRIEFING", 14),
+            LayaChoiceOption("create_goal", "set a target or personal goal", "CREATE_GOAL", 3),
+            LayaChoiceOption("log_interaction", "log a call or meeting with a person", "LOG_INTERACTION", 8),
+            LayaChoiceOption("synthesize_reply", "ask a general question or request advice", "SYNTHESIZE_REPLY", 1)
+        )
+
+        val raw = runRawChoiceForward(text, options, maxLen = 256) ?: return null
+        val count = minOf(options.size, raw.size)
+        if (count <= 0) return null
+
+        val logits = raw.copyOfRange(0, count)
+        val (bestIdx, confidence) = scoreChoiceLogits(logits)
+        val chosen = options[bestIdx]
+
+        // Strict Neural Routing Gate:
+        // Reject low-confidence or un-finetuned intent overrides when required slots do not match.
+        if (confidence < 0.65f) {
+            Log.d(TAG, "Laya ONNX confidence $confidence < 0.65 for ${chosen.intent}; deferring to calibrated rules.")
+            return null
+        }
+
+        val validatedSlots = extractValidatedSlotsForChoice(text, lower, chosen)
+            ?: run {
+                Log.d(TAG, "Laya ONNX predicted ${chosen.intent}, but required slots did not validate; rejecting neural override.")
+                return null
+            }
+
+        val isDestructive = lower.contains("delete all") || lower.contains("clear all") ||
+                lower.contains("cancel all alarms") || lower.contains("wipe")
+        val targetRisk = if (isDestructive) "DESTRUCTIVE" else "SAFE"
+        val mode = if (chosen.intent == "SYNTHESIZE_REPLY") "SYNTHESIZE_REPLY" else "DIRECT_ACTION"
+
+        return LayaDecisionResult(
+            intent = chosen.intent,
+            confidence = confidence,
+            slots = validatedSlots,
+            targetSegment = chosen.segment,
+            topSegments = listOf(chosen.segment),
+            intentMode = mode,
+            riskLevel = targetRisk,
+            explanation = "Laya 5-tensor choice decision (${chosen.key})",
+            isModelBacked = true
+        )
+    }
+
+    /**
+     * Extracts and validates required database slots specifically for the ONNX-chosen intent.
+     * Prevents mismatched intent/slot execution or fabricated dummy fields.
+     */
+    private fun extractValidatedSlotsForChoice(
+        text: String,
+        lower: String,
+        chosen: LayaChoiceOption
+    ): Map<String, Any?>? {
+        // First check calibrated rules ONLY if rule intent agrees with the ONNX-chosen intent
+        val ruleResult = runCalibratedSlotFilling(text, lower)
+        if (ruleResult.intent == chosen.intent && ruleResult.slots.isNotEmpty()) {
+            return ruleResult.slots
+        }
+
+        // Next try Needle3 structured extraction specifically for chosen.segment
+        val ctx = context
+        if (ctx != null) {
+            val needleResult = Needle3Engine.getInstance(ctx).extractStructuredSlots(text, chosen.segment)
+            if (needleResult.missingFields.isEmpty() && needleResult.intent == chosen.intent && hasRequiredSlots(chosen.intent, needleResult.parameters)) {
+                return needleResult.parameters
+            }
+        }
+
+        // Parameter-less read/summary/briefing/reply intents are valid only if utterance is actually a query/question
+        return when (chosen.intent) {
+            "LIST_PENDING_TASKS", "SUMMARIZE_EXPENSES", "DAILY_BRIEFING" -> {
+                if (DexterIntentRouter.isInterrogativeQuery(text) || lower.contains("briefing") || lower.contains("summary")) emptyMap() else null
+            }
+            "SYNTHESIZE_REPLY" -> {
+                if (DexterIntentRouter.isInterrogativeQuery(text) || DexterIntentRouter.isConversationalNeedleQuery(lower)) {
+                    mapOf("query" to text)
+                } else null
+            }
+            else -> null
+        }
+    }
+
+    private fun hasRequiredSlots(intent: String, params: Map<String, Any?>): Boolean {
+        return when (intent) {
+            "CREATE_TASK", "CREATE_GOAL" -> !(params["title"] as? String).isNullOrBlank()
+            "LOG_EXPENSE" -> ((params["amount"] as? Number)?.toDouble() ?: 0.0) > 0.0
+            "CREATE_ALARM" -> !(params["label"] as? String).isNullOrBlank() &&
+                ((params["alarmTime"] as? Number)?.toLong() ?: (params["alarm_time"] as? Number)?.toLong() ?: 0L) > 0L
+            "LOG_JOURNAL" -> !(params["content"] as? String).isNullOrBlank()
+            "LOG_INTERACTION" -> !(params["person"] as? String).isNullOrBlank()
+            else -> true
         }
     }
 
@@ -409,6 +478,21 @@ class LayaEngine private constructor(private val context: Context?) {
             )
         }
 
+        // Reminders & Alarms (must check before generic task/call fallback)
+        val reminderMatch = DexterIntentRouter.extractReminderPublic(text)
+        if (reminderMatch != null) {
+            return LayaDecisionResult(
+                intent = "CREATE_ALARM",
+                confidence = 0.94f,
+                slots = mapOf(
+                    "label" to reminderMatch.first,
+                    "alarmTime" to reminderMatch.second,
+                    "alarm_time" to reminderMatch.second
+                ),
+                targetSegment = 6
+            )
+        }
+
         // Relationship interaction: "talked to Dr. Mehta about headache", "met with Rahul"
         val meetPattern = Pattern.compile("^(?:talked to|spoke with|met with|called|had a call with)\\s+([^,]+?)(?:\\s+(?:about|regarding|for)\\s+(.+))?$", Pattern.CASE_INSENSITIVE)
         val mMeet = meetPattern.matcher(text)
@@ -469,10 +553,26 @@ class LayaEngine private constructor(private val context: Context?) {
         }
 
         // 1. Explicit Actionable Imperative Check
+        val explicitTaskMatch = Regex("^(?:create|add|ad|crate|new|make)\\s+(?:a\\s+|an\\s+|new\\s+)?(?:task|to-?do|todo)(?:\\s+(?:about|for|to|on|regarding|called|named|titled|:))?\\s+(.+)$", RegexOption.IGNORE_CASE).find(text)
+        if (explicitTaskMatch != null) {
+            val cleanTitle = explicitTaskMatch.groupValues[1]
+                .replace(Regex("(?i)\\b(urgent|critical|important|asap)\\b"), "")
+                .trim()
+            if (cleanTitle.isNotBlank()) {
+                return LayaDecisionResult(
+                    intent = "CREATE_TASK",
+                    confidence = 0.90f,
+                    slots = mapOf(
+                        "title" to cleanTitle.replaceFirstChar { it.uppercase() },
+                        "priority" to priority
+                    ),
+                    targetSegment = 1
+                )
+            }
+        }
         if (DexterIntentRouter.isActionableImperative(lower) ||
-            lower.startsWith("create task") || lower.startsWith("add task") || lower.startsWith("new task") ||
             lower.startsWith("remind me to") || lower.startsWith("need to") || lower.startsWith("have to")) {
-            val cleanTitle = text.replace(Regex("(?i)^(?:create\\s+task|add\\s+task|new\\s+task)\\s*:?\\s*"), "")
+            val cleanTitle = text.replace(Regex("(?i)^(?:create\\s+task|add\\s+task|new\\s+task|remind\\s+me\\s+to|i\\s+need\\s+to|need\\s+to|have\\s+to)\\s*:?\\s*"), "")
                 .replace(Regex("(?i)\\b(urgent|critical|important|asap)\\b"), "").trim()
             if (cleanTitle.isNotBlank()) {
                 return LayaDecisionResult(
@@ -634,11 +734,14 @@ class LayaEngine private constructor(private val context: Context?) {
         }
         val unkId = vocabMap["[UNK]"] ?: vocabMap["<unk>"] ?: 50280L
         val out = ArrayList<Long>()
-        val words = text.split(Regex("\\s+")).filter { it.isNotBlank() }
+        // Split words while separating trailing/inline punctuation so "question:" becomes ["question", ":"]
+        val spaced = text.replace(Regex("([:.,!?()\\[\\]])"), " $1 ")
+        val words = spaced.split(Regex("\\s+")).filter { it.isNotBlank() }
         for (i in words.indices) {
             val word = words[i]
+            val isPunct = word.length == 1 && word[0] in ":.,!?()[]"
             val tokenWithSpace = "Ġ$word"
-            val candidate = if (i > 0 || text.startsWith(" ")) tokenWithSpace else word
+            val candidate = if (!isPunct && (i > 0 || text.startsWith(" "))) tokenWithSpace else word
             if (vocabMap.containsKey(candidate)) {
                 out.add(vocabMap[candidate]!!)
                 continue
@@ -1007,5 +1110,95 @@ class LayaEngine private constructor(private val context: Context?) {
             executionTimeMs = elapsedMs.coerceAtLeast(1L),
             isSuccess = parsed.intent != "UNKNOWN" && parsed.intent != "EMPTY"
         )
+    }
+
+    /**
+     * Independent live health check for VoiceLabActivity 3-Model Diagnostic Panel.
+     * Directly exercises the ONNX ModernBERT session without masking failures behind rule fallback.
+     */
+    fun diagnoseHealth(): ModelHealthReport {
+        val modelFile = getModelFile()
+        val hasRealFile = isValidModelFile(modelFile)
+        val size = if (modelFile.exists()) modelFile.length() else 0L
+        val start = System.currentTimeMillis()
+
+        if (!hasRealFile) {
+            return ModelHealthReport(
+                modelName = "Laya (ModernBERT INT8 ONNX)",
+                filePath = modelFile.absolutePath,
+                fileSizeBytes = size,
+                fileFound = false,
+                loadPassed = false,
+                isNeuralInference = false,
+                errorMessage = if (!modelFile.exists()) {
+                    "Model missing at ${modelFile.absolutePath}"
+                } else {
+                    "Placeholder or incomplete ONNX file (${size} bytes). Download Laya from Settings/Profile."
+                },
+                latencyMs = System.currentTimeMillis() - start,
+                sampleOutput = ""
+            )
+        }
+
+        if (!isModelLoaded.get()) {
+            initialize()
+        }
+
+        val sess = session
+        val env = ortEnv
+        if (!isModelLoaded.get() || sess == null || env == null) {
+            return ModelHealthReport(
+                modelName = "Laya (ModernBERT INT8 ONNX)",
+                filePath = modelFile.absolutePath,
+                fileSizeBytes = size,
+                fileFound = true,
+                loadPassed = false,
+                isNeuralInference = false,
+                errorMessage = lastInitError ?: "ONNX Runtime failed to initialize session.",
+                latencyMs = System.currentTimeMillis() - start,
+                sampleOutput = ""
+            )
+        }
+
+        return try {
+            val options = listOf(
+                LayaChoiceOption("create_task", "add a todo task or action item", "CREATE_TASK", 1),
+                LayaChoiceOption("log_expense", "record money spent or earned", "LOG_EXPENSE", 4),
+                LayaChoiceOption("create_alarm", "set a timed alarm or reminder", "CREATE_ALARM", 6),
+                LayaChoiceOption("synthesize_reply", "ask a general question or request advice", "SYNTHESIZE_REPLY", 1)
+            )
+            val raw = runRawChoiceForward("create a task about reading book", options, maxLen = 128)
+            val sampleText = if (raw != null && raw.isNotEmpty()) {
+                val logits = raw.copyOfRange(0, minOf(options.size, raw.size))
+                val (bestIdx, conf) = scoreChoiceLogits(logits)
+                "ORT choice=${options[bestIdx].intent} conf=${String.format(java.util.Locale.US, "%.2f", conf)} (${raw.size} logits)"
+            } else {
+                "ORT executed (empty logits output)"
+            }
+
+            ModelHealthReport(
+                modelName = "Laya (ModernBERT INT8 ONNX)",
+                filePath = modelFile.absolutePath,
+                fileSizeBytes = size,
+                fileFound = true,
+                loadPassed = raw != null && raw.isNotEmpty(),
+                isNeuralInference = raw != null && raw.isNotEmpty(),
+                errorMessage = if (raw == null || raw.isEmpty()) "ONNX forward pass returned no logits" else null,
+                latencyMs = System.currentTimeMillis() - start,
+                sampleOutput = sampleText
+            )
+        } catch (t: Throwable) {
+            ModelHealthReport(
+                modelName = "Laya (ModernBERT INT8 ONNX)",
+                filePath = modelFile.absolutePath,
+                fileSizeBytes = size,
+                fileFound = true,
+                loadPassed = false,
+                isNeuralInference = false,
+                errorMessage = "${t::class.java.simpleName}: ${t.message}",
+                latencyMs = System.currentTimeMillis() - start,
+                sampleOutput = ""
+            )
+        }
     }
 }

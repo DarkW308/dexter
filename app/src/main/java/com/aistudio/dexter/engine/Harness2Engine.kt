@@ -74,14 +74,16 @@ class Harness2Engine(
         val confidence: Float,
         val reasoning: String,
         val requiresConfirmation: Boolean = false,
-        val isModelBacked: Boolean = false
+        val isModelBacked: Boolean = false,
+        val tierUsed: String = "TIER1_REGEX"
     )
 
     data class ProposedPlan(
         val rawUtterance: String,
         val actions: List<ProposedAction>,
         val isDecomposed: Boolean = false,
-        val explanation: String = ""
+        val explanation: String = "",
+        val normalizedUtterance: String = rawUtterance
     )
 
     data class ProbedPlan(
@@ -89,7 +91,8 @@ class Harness2Engine(
         val validatedActions: List<ProposedAction>,
         val guardrailViolations: List<String>,
         val autoCorrectedParameters: Map<String, Any?>,
-        val isSafeToExecute: Boolean
+        val isSafeToExecute: Boolean,
+        val normalizedUtterance: String = rawUtterance
     )
 
     data class HarnessResult(
@@ -101,7 +104,9 @@ class Harness2Engine(
         val confirmationPrompt: String? = null,
         val isModelBacked: Boolean = false,
         val executionLatencyMs: Long = 0L,
-        val isReversibleMutation: Boolean = false
+        val isReversibleMutation: Boolean = false,
+        val pendingActionContract: ActionContract? = null,
+        val executionTrace: VoiceExecutionTrace? = null
     )
 
     // -------------------------------------------------------------
@@ -113,27 +118,45 @@ class Harness2Engine(
      */
     suspend fun executeHarness(rawInput: String): HarnessResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
-        val clean = DexterIntentRouter.stripWakeWord(rawInput).trim()
+        val normalized = DexterIntentRouter.normalizeSpokenText(rawInput)
+        val dbHelper = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context)
 
         // Hands-Free 5-Second Voice Undo Intercept
-        if (clean.equals("undo", ignoreCase = true) || clean.equals("undo that", ignoreCase = true)) {
-            val rolledBack = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context).rollbackLastAction()
+        if (normalized.equals("undo", ignoreCase = true) || normalized.equals("undo that", ignoreCase = true)) {
+            val rolledBack = dbHelper.rollbackLastAction()
             if (rolledBack) {
                 com.aistudio.dexter.data.repository.DexterRepository.notifyDataChanged()
             }
             val feedback = if (rolledBack) "Undone, sir. The record has been removed." else "Nothing to undo within the 5-second window."
+            val latency = System.currentTimeMillis() - startTime
+            val trace = VoiceDebugTraceStore.record(
+                VoiceExecutionTrace(
+                    rawTranscript = rawInput,
+                    normalizedText = normalized,
+                    tierUsed = "UNDO_INTERCEPT",
+                    matchedRuleOrModel = "DexterDatabaseHelper.rollbackLastAction",
+                    extractedSlots = emptyMap(),
+                    validatorStatus = if (rolledBack) "OK" else "NOTHING_TO_UNDO",
+                    finalIntent = "UNDO",
+                    success = rolledBack,
+                    summaryText = feedback,
+                    latencyMs = latency
+                ),
+                dbHelper
+            )
             return@withContext HarnessResult(
                 success = rolledBack,
                 summaryText = feedback,
                 executedActionsCount = if (rolledBack) 1 else 0,
                 actionResults = listOf(ActionResult(rolledBack, "UNDO", feedback)),
                 isModelBacked = false,
-                executionLatencyMs = System.currentTimeMillis() - startTime,
-                isReversibleMutation = false
+                executionLatencyMs = latency,
+                isReversibleMutation = false,
+                executionTrace = trace
             )
         }
 
-        val deterministicReqId = generateDeterministicRequestId(clean)
+        val deterministicReqId = generateDeterministicRequestId(normalized)
         val hContext = gatherEpisodicContext()
 
         // 1. Propose: Decompose intent into atomic tool candidates
@@ -144,14 +167,32 @@ class Harness2Engine(
 
         if (!probedPlan.isSafeToExecute) {
             val errorMsg = probedPlan.guardrailViolations.firstOrNull() ?: "Guardrail constraint check failed."
+            val latency = System.currentTimeMillis() - startTime
+            val firstAction = proposedPlan.actions.firstOrNull()
+            val trace = VoiceDebugTraceStore.record(
+                VoiceExecutionTrace(
+                    rawTranscript = rawInput,
+                    normalizedText = normalized,
+                    tierUsed = firstAction?.tierUsed ?: "PROBE",
+                    matchedRuleOrModel = firstAction?.reasoning ?: "Guardrail Probe",
+                    extractedSlots = firstAction?.parameters?.mapValues { it.value?.toString() ?: "null" } ?: emptyMap(),
+                    validatorStatus = "GUARDRAIL_REJECTED: $errorMsg",
+                    finalIntent = firstAction?.intent ?: "UNKNOWN",
+                    success = false,
+                    summaryText = errorMsg,
+                    latencyMs = latency
+                ),
+                dbHelper
+            )
             return@withContext HarnessResult(
                 success = false,
                 summaryText = errorMsg,
                 executedActionsCount = 0,
                 actionResults = emptyList(),
                 isModelBacked = proposedPlan.actions.any { it.isModelBacked },
-                executionLatencyMs = System.currentTimeMillis() - startTime,
-                isReversibleMutation = false
+                executionLatencyMs = latency,
+                isReversibleMutation = false,
+                executionTrace = trace
             )
         }
 
@@ -167,8 +208,8 @@ class Harness2Engine(
     /**
      * PROPOSE: Dissects user intent into structured candidates across the 16 SQLite segments.
      */
-    private fun propose(rawInput: String, hContext: HarnessContext, requestId: String = ""): ProposedPlan {
-        val clean = DexterIntentRouter.stripWakeWord(rawInput).trim()
+    private suspend fun propose(rawInput: String, hContext: HarnessContext, requestId: String = ""): ProposedPlan {
+        val clean = DexterIntentRouter.normalizeSpokenText(rawInput)
         val actions = mutableListOf<ProposedAction>()
 
         // Check if query is multi-action (e.g. "bought milk for 50 and remind me at 6pm to call mom")
@@ -184,11 +225,12 @@ class Harness2Engine(
                         parameters = params,
                         confidence = parsed.confidence,
                         reasoning = "Harness² recursive sub-clause decomposition",
-                        requiresConfirmation = parsed.requiresConfirmation
+                        requiresConfirmation = parsed.requiresConfirmation,
+                        tierUsed = "TIER1_COMPOUND"
                     )
                 )
             }
-            return ProposedPlan(rawInput, actions, isDecomposed = true, explanation = "Decomposed into ${actions.size} sub-actions.")
+            return ProposedPlan(rawInput, actions, isDecomposed = true, explanation = "Decomposed into ${actions.size} sub-actions.", normalizedUtterance = clean)
         }
 
         // Fast-Path Router Proposal
@@ -202,7 +244,8 @@ class Harness2Engine(
                     parameters = params,
                     confidence = parsed.confidence,
                     reasoning = "Harness² Fast-Path Deterministic Rule",
-                    requiresConfirmation = parsed.requiresConfirmation
+                    requiresConfirmation = parsed.requiresConfirmation,
+                    tierUsed = "TIER1_REGEX"
                 )
             )
         } else {
@@ -211,33 +254,59 @@ class Harness2Engine(
             if (layaRes.confidence >= 0.50f && layaRes.intent != "UNKNOWN") {
                 val params = layaRes.slots.toMutableMap()
                 if (requestId.isNotBlank()) params["request_id"] = requestId
+                val tier = if (layaRes.isModelBacked) "TIER2_LAYA_ONNX" else "TIER2_LAYA_RULES"
                 actions.add(
                     ProposedAction(
                         intent = layaRes.intent,
                         parameters = params,
                         confidence = layaRes.confidence,
-                        reasoning = "Harness² Laya Neural Slot-Filler (ModernBERT INT8)",
-                        isModelBacked = layaRes.isModelBacked
+                        reasoning = if (layaRes.explanation.isNotBlank()) layaRes.explanation else "Harness² Laya Decision & Slot-Filler",
+                        isModelBacked = layaRes.isModelBacked,
+                        tierUsed = tier
                     )
                 )
             } else {
-                // Generative Fallback Proposal
-                val params = mutableMapOf<String, Any?>("query" to clean)
-                if (requestId.isNotBlank()) params["request_id"] = requestId
-                val gemmaInstalled = Gemma3Engine.getInstance(context).isInstalled()
-                actions.add(
-                    ProposedAction(
-                        intent = "SYNTHESIZE_REPLY",
-                        parameters = params,
-                        confidence = 0.5f,
-                        reasoning = "Harness² Gemma 3 System-2 Synthesizer",
-                        isModelBacked = gemmaInstalled
+                // Tier 2.5: Try real Needle 3 Cactus tool-calling when installed & executable before generative synthesis
+                val needleEnvelope = try {
+                    Needle3Engine.getInstance(context).queryToolCall(clean, requestId.ifBlank { "req_needle" })
+                } catch (_: Throwable) {
+                    null
+                }
+                val needleAction = needleEnvelope?.action
+                if (needleAction != null && !needleEnvelope.needsClarification && needleAction.intent != "UNKNOWN") {
+                    val params = needleAction.parameters.toMutableMap()
+                    if (requestId.isNotBlank()) params["request_id"] = requestId
+                    actions.add(
+                        ProposedAction(
+                            intent = needleAction.intent,
+                            parameters = params,
+                            confidence = needleEnvelope.confidence.toFloat().coerceIn(0.55f, 0.99f),
+                            reasoning = "Harness² Needle 3 Cactus tool-call",
+                            requiresConfirmation = !needleAction.confirmed || DexterContractValidator.isDestructive(needleAction.intent),
+                            isModelBacked = true,
+                            tierUsed = "TIER2_5_NEEDLE_CACT"
+                        )
                     )
-                )
+                } else {
+                    // Generative Fallback Proposal (Tier 3: Gemma 3 270M GGUF)
+                    val params = mutableMapOf<String, Any?>("query" to clean)
+                    if (requestId.isNotBlank()) params["request_id"] = requestId
+                    val gemmaInstalled = Gemma3Engine.getInstance(context).isInstalled()
+                    actions.add(
+                        ProposedAction(
+                            intent = "SYNTHESIZE_REPLY",
+                            parameters = params,
+                            confidence = 0.5f,
+                            reasoning = "Harness² Gemma 3 / Needle System-2 Synthesizer",
+                            isModelBacked = gemmaInstalled,
+                            tierUsed = "TIER3_SYNTHESIZER"
+                        )
+                    )
+                }
             }
         }
 
-        return ProposedPlan(rawInput, actions)
+        return ProposedPlan(rawInput, actions, normalizedUtterance = clean)
     }
 
     /**
@@ -321,6 +390,29 @@ class Harness2Engine(
         )
     }
 
+    private fun buildActionContract(action: ProposedAction, confirmed: Boolean): ActionContract {
+        val params = mutableMapOf<String, Any?>()
+        action.parameters.forEach { (k, v) ->
+            when (k) {
+                "taskId" -> params["task_id"] = v
+                "amountRupees" -> params["amount"] = v
+                "amountMinor" -> {
+                    params["amountMinor"] = v
+                    if (v is Number) {
+                        params["amount"] = v.toLong() / 100.0
+                    }
+                }
+                else -> params[k] = v
+            }
+        }
+        return ActionContract(
+            intent = action.intent,
+            parameters = params,
+            confirmed = confirmed,
+            requestId = params["request_id"] as? String
+        )
+    }
+
     /**
      * COMPOSE: Executes validated atomic actions and composes natural language response.
      * Hands-free speed: Direct actions execute straight into SQLite (<45ms).
@@ -329,6 +421,9 @@ class Harness2Engine(
     private suspend fun compose(probed: ProbedPlan, startTime: Long): HarnessResult {
         val results = mutableListOf<ActionResult>()
         val speechParts = mutableListOf<String>()
+        var requiresConfirmation = false
+        var confirmationPrompt: String? = null
+        var pendingContract: ActionContract? = null
 
         for (action in probed.validatedActions) {
             if (action.intent == "GENERAL" || action.intent == "SYNTHESIZE_REPLY" || action.intent == "CONVERSATIONAL_REASONING") {
@@ -353,6 +448,11 @@ class Harness2Engine(
                 )
 
                 val res = actionExecutor.execute(parsedIntent)
+                if (res.errorCode == "CONFIRMATION_REQUIRED" && pendingContract == null) {
+                    requiresConfirmation = true
+                    confirmationPrompt = res.message
+                    pendingContract = buildActionContract(action, confirmed = false)
+                }
                 results.add(res)
                 speechParts.add(res.message)
             }
@@ -374,14 +474,40 @@ class Harness2Engine(
         }
         val latency = System.currentTimeMillis() - startTime
 
+        val primaryAction = probed.validatedActions.firstOrNull()
+        val validatorStatus = when {
+            requiresConfirmation -> "CONFIRMATION_REQUIRED"
+            results.all { it.success } -> "OK"
+            else -> "EXECUTION_FAILED:${results.firstOrNull { !it.success }?.errorCode ?: "ERROR"}"
+        }
+        val trace = VoiceDebugTraceStore.record(
+            VoiceExecutionTrace(
+                rawTranscript = probed.rawUtterance,
+                normalizedText = probed.normalizedUtterance,
+                tierUsed = primaryAction?.tierUsed ?: "UNKNOWN",
+                matchedRuleOrModel = primaryAction?.reasoning ?: "No matched action",
+                extractedSlots = primaryAction?.parameters?.mapValues { it.value?.toString() ?: "null" } ?: emptyMap(),
+                validatorStatus = validatorStatus,
+                finalIntent = results.firstOrNull()?.intent ?: (primaryAction?.intent ?: "UNKNOWN"),
+                success = results.all { it.success },
+                summaryText = combinedMessage,
+                latencyMs = latency
+            ),
+            com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context)
+        )
+
         return HarnessResult(
             success = results.all { it.success },
             summaryText = combinedMessage,
             executedActionsCount = results.size,
             actionResults = results,
+            requiresUserConfirmation = requiresConfirmation,
+            confirmationPrompt = confirmationPrompt,
             isModelBacked = isModel,
             executionLatencyMs = latency,
-            isReversibleMutation = isMutation
+            isReversibleMutation = isMutation,
+            pendingActionContract = pendingContract,
+            executionTrace = trace
         )
     }
 

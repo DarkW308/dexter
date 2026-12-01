@@ -24,6 +24,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.aistudio.dexter.engine.ModelHealthReport
 import com.aistudio.dexter.engine.VoicePipelineTrace
 import com.aistudio.dexter.ui.components.*
 import com.aistudio.dexter.ui.theme.*
@@ -40,6 +41,9 @@ data class LabPreset(
 fun VoiceLabScreen(
     currentTrace: VoicePipelineTrace?,
     history: List<VoicePipelineTrace>,
+    modelHealthReports: List<ModelHealthReport> = emptyList(),
+    isHealthCheckRunning: Boolean = false,
+    onRunThreeModelHealthCheck: () -> Unit = {},
     onBack: () -> Unit,
     onExecuteQuery: (String) -> Unit,
     onVoiceClick: () -> Unit
@@ -200,6 +204,15 @@ fun VoiceLabScreen(
                 verticalArrangement = Arrangement.spacedBy(14.dp),
                 contentPadding = PaddingValues(top = 10.dp, bottom = 20.dp)
             ) {
+                // 3-Model Live Diagnostic Panel (Laya, Needle 3, Gemma 3 270M)
+                item {
+                    ThreeModelLiveDiagnosticCard(
+                        reports = modelHealthReports,
+                        isRunning = isHealthCheckRunning,
+                        onRunClick = onRunThreeModelHealthCheck
+                    )
+                }
+
                 // Visual Pipeline Card
                 if (currentTrace != null) {
                     item {
@@ -456,6 +469,144 @@ fun VoiceLabScreen(
                             .testTag("btn_lab_send")
                     ) {
                         Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Execute Query", tint = DexterOnPrimary)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ThreeModelLiveDiagnosticCard(
+    reports: List<ModelHealthReport>,
+    isRunning: Boolean,
+    onRunClick: () -> Unit
+) {
+    AppleInsetCard(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("card_3model_diagnostic"),
+        cornerRadius = 22.dp,
+        backgroundColor = AppleCardBackground,
+        borderColor = AppleHairline
+    ) {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        "3-Model Live Diagnostic",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 16.sp,
+                        color = DexterOnBackground
+                    )
+                    Text(
+                        "Tests Laya (ORT), Needle 3 (.cact/.onnx), Gemma 3 270M (GGUF)",
+                        fontSize = 11.sp,
+                        color = DexterOnSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.width(8.dp))
+                Button(
+                    onClick = onRunClick,
+                    enabled = !isRunning,
+                    shape = RoundedCornerShape(12.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = DexterPrimary,
+                        contentColor = DexterOnPrimary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.testTag("btn_run_3model_health")
+                ) {
+                    if (isRunning) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(14.dp),
+                            strokeWidth = 2.dp,
+                            color = DexterOnPrimary
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Testing...", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    } else {
+                        Text("Run 3-Model Health Check", fontSize = 12.sp, fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            }
+
+            if (reports.isEmpty() && !isRunning) {
+                Text(
+                    "Tap 'Run 3-Model Health Check' to inspect on-device weights, runtime load status, real inference latency, and sample output.",
+                    fontSize = 12.sp,
+                    color = DexterOnSurfaceVariant
+                )
+            } else {
+                reports.forEach { report ->
+                    HorizontalDivider(color = DexterSurfaceVariant.copy(alpha = 0.5f))
+                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                report.modelName,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 13.sp,
+                                color = DexterOnBackground,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (report.fileFound) DexterSuccess.copy(alpha = 0.16f) else DexterError.copy(alpha = 0.16f)
+                                ) {
+                                    Text(
+                                        report.fileStatusLabel,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (report.fileFound) DexterSuccess else DexterError
+                                    )
+                                }
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = if (report.loadPassed) DexterSuccess.copy(alpha = 0.2f) else DexterError.copy(alpha = 0.2f)
+                                ) {
+                                    Text(
+                                        "${report.loadStatusLabel} · ${report.latencyMs}ms",
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (report.loadPassed) DexterSuccess else DexterError
+                                    )
+                                }
+                            }
+                        }
+
+                        Text(
+                            "Path: ${report.filePath} (${report.fileSizeBytes} bytes)",
+                            fontSize = 11.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = DexterOnSurfaceVariant
+                        )
+
+                        if (report.sampleOutput.isNotBlank()) {
+                            Text(
+                                "Sample: ${report.sampleOutput}",
+                                fontSize = 11.sp,
+                                color = AppleAccentCyan
+                            )
+                        }
+
+                        if (!report.errorMessage.isNullOrBlank()) {
+                            Text(
+                                "Error: ${report.errorMessage}",
+                                fontSize = 11.sp,
+                                color = DexterError
+                            )
+                        }
                     }
                 }
             }

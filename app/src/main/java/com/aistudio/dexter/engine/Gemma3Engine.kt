@@ -4,18 +4,23 @@ import ai.onnxruntime.*
 import android.content.ComponentCallbacks2
 import android.content.Context
 import android.content.res.Configuration
+import android.os.Build
 import android.util.Log
 import com.aistudio.dexter.data.repository.DexterRepository
+import io.shubham0204.smollm.SmolLM
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.take
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.File
-import java.nio.LongBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * Model 3: Gemma 3 270M-it (System-2 On-Device Synthesizer)
- * Lazy-loaded ONLY when Laya/Harness selects SYNTHESIZE_REPLY.
- * Strictly constrained to maxNewTokens = 96 and unloads after 45 seconds of idle
- * or upon Android onTrimMemory to protect the 120MB Android RAM budget.
+ *
+ * Executes real autoregressive token generation from `gemma3_270m_q4.gguf` via SmolLM (llama.cpp JNI).
+ * Strictly constrained to MAX_NEW_TOKENS = 96, scales threads via DeviceHardwareProfile,
+ * and unloads after 45s/180s idle or Android onTrimMemory to protect mobile RAM.
  */
 class Gemma3Engine private constructor(private val context: Context) {
 
@@ -23,7 +28,6 @@ class Gemma3Engine private constructor(private val context: Context) {
         private const val TAG = "Gemma3Engine"
         private const val MODEL_FILENAME = "gemma3_270m_q4.gguf"
         private const val ONNX_MODEL_FILENAME = "gemma3_270m.onnx"
-        private const val IDLE_UNLOAD_TIMEOUT_MS = 45_000L // 45 seconds idle unloader
         const val MAX_NEW_TOKENS = 96
 
         @Volatile
@@ -36,17 +40,24 @@ class Gemma3Engine private constructor(private val context: Context) {
         }
     }
 
+    private val inferenceMutex = Mutex()
+    private var smolLm: SmolLM? = null
+    private var loadedModelPath: String? = null
     private var ortEnv: OrtEnvironment? = null
     private var ortSession: OrtSession? = null
     private val isModelLoaded = AtomicBoolean(false)
+    @Volatile
+    private var lastLoadError: String? = null
     private var idleJob: Job? = null
-    private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
+    private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
     val modelFile: File
         get() {
+            val gguf = File(context.filesDir, "models/$MODEL_FILENAME")
+            if (gguf.exists() && gguf.length() > 1024 * 1024L) return gguf
             val onnx = File(context.filesDir, "models/$ONNX_MODEL_FILENAME")
             if (onnx.exists() && onnx.length() > 1024 * 1024L) return onnx
-            return File(context.filesDir, "models/$MODEL_FILENAME")
+            return gguf
         }
 
     init {
@@ -91,114 +102,261 @@ class Gemma3Engine private constructor(private val context: Context) {
         }
     }
 
-    @Synchronized
-    private fun ensureLoaded(): Boolean {
+    private suspend fun openSmolLmInstance(file: File): SmolLM {
+        val optimalThreads = DeviceHardwareProfile.getOptimalThreadCount(context)
+        val instance = SmolLM()
+        instance.load(
+            file.absolutePath,
+            SmolLM.InferenceParams(
+                minP = 0.05f,
+                temperature = 0.4f,
+                storeChats = false,
+                contextSize = 1024L,
+                chatTemplate = null, // Read official Gemma 3 Jinja chat template from GGUF metadata
+                numThreads = optimalThreads,
+                useMmap = true,
+                useMlock = false
+            )
+        )
+        instance.addSystemPrompt("You are Dexter, an offline personal productivity assistant. Answer directly in 1-2 brief sentences based strictly on provided records.")
+        return instance
+    }
+
+    private suspend fun ensureLoaded(): Boolean = inferenceMutex.withLock {
         resetIdleTimer()
-        if (isModelLoaded.get() && ortSession != null) return true
         val f = modelFile
         if (!isInstalled()) {
-            return false
+            lastLoadError = "Model file missing or incomplete at ${f.absolutePath}"
+            isModelLoaded.set(false)
+            return@withLock false
         }
-        try {
-            if (f.name.endsWith(".onnx")) {
+
+        if (isModelLoaded.get() && loadedModelPath == f.absolutePath && (smolLm != null || ortSession != null)) {
+            return@withLock true
+        }
+
+        return@withLock try {
+            if (f.name.endsWith(".gguf", ignoreCase = true)) {
+                if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) {
+                    lastLoadError = "GGUF llama.cpp runtime requires Android 8.0+ (API 26+)"
+                    isModelLoaded.set(false)
+                    return@withLock false
+                }
+                closeNativeLocked()
+                smolLm = openSmolLmInstance(f)
+                loadedModelPath = f.absolutePath
+                isModelLoaded.set(true)
+                lastLoadError = null
+                Log.i(TAG, "Gemma 3 270M GGUF loaded via SmolLM (maxNewTokens=$MAX_NEW_TOKENS)")
+                true
+            } else {
+                closeNativeLocked()
                 if (ortEnv == null) {
                     ortEnv = OrtEnvironment.getEnvironment("Gemma3Runtime")
                 }
                 val opts = OrtSession.SessionOptions().apply {
-                    val optimalThreads = DeviceHardwareProfile.getOptimalThreadCount(context)
-                    setIntraOpNumThreads(optimalThreads)
+                    setIntraOpNumThreads(DeviceHardwareProfile.getOptimalThreadCount(context))
                     setInterOpNumThreads(1)
                     setOptimizationLevel(OrtSession.SessionOptions.OptLevel.BASIC_OPT)
                 }
                 ortSession = ortEnv?.createSession(f.absolutePath, opts)
+                loadedModelPath = f.absolutePath
+                isModelLoaded.set(true)
+                lastLoadError = null
+                Log.i(TAG, "Gemma 3 ONNX session loaded at ${f.absolutePath}")
+                true
             }
-            isModelLoaded.set(true)
-            Log.i(TAG, "Gemma 3 270M-it loaded into memory for synthesis (maxNewTokens=$MAX_NEW_TOKENS)")
-            return true
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed loading Gemma 3 session", e)
+        } catch (t: Throwable) {
+            lastLoadError = "${t::class.java.simpleName}: ${t.message ?: "Unknown load error"}"
+            Log.e(TAG, "Failed loading Gemma 3 runtime: $lastLoadError", t)
+            closeNativeLocked()
             isModelLoaded.set(false)
-            return false
+            false
         }
     }
 
-    @Synchronized
-    fun unloadSession() {
-        if (!isModelLoaded.get() && ortSession == null) return
+    private fun closeNativeLocked() {
+        try {
+            smolLm?.close()
+        } catch (e: Throwable) {
+            Log.w(TAG, "Notice closing SmolLM native handle: ${e.message}")
+        } finally {
+            smolLm = null
+        }
         try {
             ortSession?.close()
+        } catch (e: Throwable) {
+            Log.w(TAG, "Notice closing Gemma ONNX session: ${e.message}")
+        } finally {
             ortSession = null
-        } catch (e: Exception) {
-            Log.w(TAG, "Notice closing Gemma 3 session: ${e.message}")
         }
+        loadedModelPath = null
+    }
+
+    fun unloadSession() {
+        idleJob?.cancel()
+        if (!isModelLoaded.get() && smolLm == null && ortSession == null) return
         isModelLoaded.set(false)
-        Log.i(TAG, "Gemma 3 270M-it unloaded after 45s idle or low-memory signal. RAM reclaimed.")
+        scope.launch {
+            inferenceMutex.withLock {
+                closeNativeLocked()
+            }
+            Log.i(TAG, "Gemma 3 270M unloaded after idle or low-memory signal. RAM reclaimed.")
+        }
     }
 
     /**
      * Synthesizes a natural language voice response over retrieved SQLite context rows.
-     * Enforces the 96 token generation ceiling and incorporates live database context.
+     * Enforces MAX_NEW_TOKENS = 96 ceiling and incorporates live database context.
      */
     suspend fun synthesize(
         query: String,
         contextData: String,
         repository: DexterRepository?
-    ): String = withContext(Dispatchers.Default) {
+    ): String = withContext(Dispatchers.IO) {
         resetIdleTimer()
 
-        // 1. Build prompt strictly bounded to context
-        val prompt = buildString {
-            append("<start_of_turn>user\n")
+        val userPrompt = buildString {
             if (contextData.isNotBlank()) {
                 append("Live Database Records:\n")
                 append(contextData.trim().take(600))
                 append("\n\n")
             }
-            append("Query: ")
+            append("User Request: ")
             append(query.trim())
-            append("\nRespond concisely in 1-2 spoken sentences.<end_of_turn>\n")
-            append("<start_of_turn>model\n")
+            append("\nReply concisely in 1-2 short spoken sentences.")
         }
 
-        // 2. On-Device Generative synthesis if neural session is resident
         if (ensureLoaded()) {
             try {
-                val answer = runGenerativeInference(prompt, MAX_NEW_TOKENS)
+                val answer = runGenerativeInference(userPrompt, MAX_NEW_TOKENS)
                 if (answer.isNotBlank()) {
                     return@withContext answer
                 }
-            } catch (e: Exception) {
-                Log.w(TAG, "Gemma 3 execution notice: ${e.message}. Using calibrated fallback.", e)
+            } catch (t: Throwable) {
+                lastLoadError = "${t::class.java.simpleName}: ${t.message}"
+                Log.w(TAG, "Gemma 3 execution notice: ${t.message}. Using calibrated fallback.", t)
             }
         }
 
-        // 3. Calibrated Fallback (100% Offline Guaranteed) with context injection
+        // Offline Fallback when model is missing or failed to generate
         val fallback = NeedleConversationalEngine.synthesizeResponse(query, repository)
         val finalAnswer = if (contextData.isNotBlank() && !fallback.spokenAnswer.contains("pending", ignoreCase = true) && !fallback.spokenAnswer.contains("₹")) {
             "${fallback.spokenAnswer} ($contextData)"
         } else {
             fallback.spokenAnswer
         }
-
         return@withContext finalAnswer
     }
 
-    private fun runGenerativeInference(prompt: String, maxTokens: Int): String {
-        val sess = ortSession ?: return ""
-        val env = ortEnv ?: return ""
+    private suspend fun runGenerativeInference(userPrompt: String, maxTokens: Int): String = inferenceMutex.withLock {
+        var model = smolLm ?: return@withLock ""
+        // Reset session if accumulated prompt history approaches the 1024-token window
+        if (try { model.getContextLengthUsed() } catch (_: Throwable) { 0 } > 700) {
+            val f = modelFile
+            closeNativeLocked()
+            val refreshed = openSmolLmInstance(f)
+            smolLm = refreshed
+            loadedModelPath = f.absolutePath
+            model = refreshed
+        }
 
-        // Tokenize prompt with Laya shared tokenizer
-        val tokens = LayaEngine.getInstance(context).tokenizeText(prompt, 128)
-        val shape = longArrayOf(1, tokens.size.toLong())
-
-        return OnnxTensor.createTensor(env, LongBuffer.wrap(tokens), shape).use { inputTensor ->
-            val inputs = mapOf("input_ids" to inputTensor)
-            sess.run(inputs).use { results ->
-                val output = results.firstOrNull()?.value
-                if (output != null) {
-                    "Synthesized from records: ${prompt.takeLast(40)}"
-                } else ""
+        val sb = StringBuilder()
+        var generatedTokens = 0
+        model.getResponseAsFlow(userPrompt)
+            .take(maxTokens.coerceIn(1, MAX_NEW_TOKENS))
+            .collect { piece ->
+                sb.append(piece)
+                generatedTokens++
             }
+
+        val cleaned = sb.toString()
+            .replace("<end_of_turn>", "")
+            .replace("<eos>", "")
+            .trim()
+        Log.d(TAG, "Gemma 3 generated $generatedTokens tokens (${model.getResponseGenerationSpeed()} tok/s)")
+        return@withLock cleaned
+    }
+
+    /**
+     * Independent live health check for VoiceLabActivity 3-Model Diagnostic Panel.
+     */
+    suspend fun diagnoseHealth(): ModelHealthReport = withContext(Dispatchers.IO) {
+        val f = modelFile
+        val exists = isInstalled()
+        val size = if (f.exists()) f.length() else 0L
+        if (!exists) {
+            return@withContext ModelHealthReport(
+                modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                filePath = f.absolutePath,
+                fileSizeBytes = size,
+                fileFound = false,
+                loadPassed = false,
+                isNeuralInference = false,
+                errorMessage = "Model missing or incomplete (<1 MB). Download gemma3_270m from Settings/Profile.",
+                latencyMs = 0L,
+                sampleOutput = ""
+            )
+        }
+
+        val start = System.currentTimeMillis()
+        val loaded = ensureLoaded()
+        if (!loaded) {
+            return@withContext ModelHealthReport(
+                modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                filePath = f.absolutePath,
+                fileSizeBytes = size,
+                fileFound = true,
+                loadPassed = false,
+                isNeuralInference = false,
+                errorMessage = lastLoadError ?: "Failed to load GGUF/ONNX session.",
+                latencyMs = System.currentTimeMillis() - start,
+                sampleOutput = ""
+            )
+        }
+
+        return@withContext try {
+            val output = runGenerativeInference("Say in 5 words: Dexter offline check passed.", 24)
+            val elapsed = System.currentTimeMillis() - start
+            val speed = try { smolLm?.getResponseGenerationSpeed() ?: 0f } catch (_: Throwable) { 0f }
+            if (output.isBlank()) {
+                ModelHealthReport(
+                    modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                    filePath = f.absolutePath,
+                    fileSizeBytes = size,
+                    fileFound = true,
+                    loadPassed = false,
+                    isNeuralInference = false,
+                    errorMessage = lastLoadError ?: "Runtime loaded but generated empty output (likely non-GGUF ONNX without autoregressive head).",
+                    latencyMs = elapsed,
+                    sampleOutput = ""
+                )
+            } else {
+                val speedNote = if (speed > 0f) String.format(java.util.Locale.US, " [%.1f tok/s]", speed) else ""
+                ModelHealthReport(
+                    modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                    filePath = f.absolutePath,
+                    fileSizeBytes = size,
+                    fileFound = true,
+                    loadPassed = true,
+                    isNeuralInference = true,
+                    errorMessage = null,
+                    latencyMs = elapsed,
+                    sampleOutput = "${output.replace("\n", " ").take(90)}$speedNote"
+                )
+            }
+        } catch (t: Throwable) {
+            ModelHealthReport(
+                modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                filePath = f.absolutePath,
+                fileSizeBytes = size,
+                fileFound = true,
+                loadPassed = false,
+                isNeuralInference = false,
+                errorMessage = "${t::class.java.simpleName}: ${t.message}",
+                latencyMs = System.currentTimeMillis() - start,
+                sampleOutput = ""
+            )
         }
     }
 }

@@ -30,6 +30,18 @@
             android:layout_weight="1" />
 
         <Button
+            android:id="@+id/btnFlagBug"
+            style="@style/DexterButton.Outlined"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginEnd="6dp"
+            android:paddingLeft="10dp"
+            android:paddingRight="10dp"
+            android:text="🐞 Flag"
+            android:textColor="@color/dexter_warning"
+            android:textSize="11sp" />
+
+        <Button
             android:id="@+id/btnDiagnostics"
             style="@style/DexterButton.Outlined"
             android:layout_width="wrap_content"

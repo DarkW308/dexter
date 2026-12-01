@@ -28,6 +28,8 @@ class VoiceLabActivity : ComponentActivity() {
 
     private var currentTraceState = mutableStateOf<VoicePipelineTrace?>(null)
     private val historyState = mutableStateListOf<VoicePipelineTrace>()
+    private val modelReportsState = mutableStateListOf<ModelHealthReport>()
+    private var isHealthCheckRunningState = mutableStateOf(false)
 
     private val speechLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -57,10 +59,47 @@ class VoiceLabActivity : ComponentActivity() {
                 VoiceLabScreen(
                     currentTrace = currentTraceState.value,
                     history = historyState,
+                    modelHealthReports = modelReportsState,
+                    isHealthCheckRunning = isHealthCheckRunningState.value,
+                    onRunThreeModelHealthCheck = { runThreeModelHealthCheck() },
                     onBack = { finish() },
                     onExecuteQuery = { query -> evaluateQuery(query) },
                     onVoiceClick = { launchSpeechRecognizer() }
                 )
+            }
+        }
+    }
+
+    private fun runThreeModelHealthCheck() {
+        if (isHealthCheckRunningState.value) return
+        isHealthCheckRunningState.value = true
+        modelReportsState.clear()
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                // 1. Laya (ModernBERT INT8 ONNX)
+                val layaReport = layaEngine.diagnoseHealth()
+                withContext(Dispatchers.Main) { modelReportsState.add(layaReport) }
+
+                // 2. Needle 3 (Cactus .cact binary / ONNX embedder)
+                val needleReport = Needle3Engine.getInstance(this@VoiceLabActivity).diagnoseHealth()
+                withContext(Dispatchers.Main) { modelReportsState.add(needleReport) }
+
+                // 3. Gemma 3 270M (GGUF via SmolLM llama.cpp JNI)
+                val gemmaReport = Gemma3Engine.getInstance(this@VoiceLabActivity).diagnoseHealth()
+                withContext(Dispatchers.Main) { modelReportsState.add(gemmaReport) }
+            } catch (t: Throwable) {
+                withContext(Dispatchers.Main) {
+                    Toast.makeText(
+                        this@VoiceLabActivity,
+                        "Health check error: ${t.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            } finally {
+                withContext(Dispatchers.Main) {
+                    isHealthCheckRunningState.value = false
+                }
             }
         }
     }

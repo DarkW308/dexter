@@ -12,13 +12,101 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.util.concurrent.TimeUnit
 
 class NeedleHttpClient(
-    private val context: Context,
+    private val context: Context?,
     private val baseUrl: String = "http://127.0.0.1:8081"
 ) {
 
     companion object {
         private const val TAG = "NeedleHttpClient"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
+        private val jsonParser = Json {
+            ignoreUnknownKeys = true
+            isLenient = true
+        }
+
+        /**
+         * Parses BOTH legacy Dexter envelope JSON and real `needle3` ELF binary JSON:
+         * `{"text":"...","function_calls":[{"name":"create_task","arguments":{"title":"..."}}],"confidence":0.9}`
+         */
+        fun parseNeedleOutputToEnvelope(jsonStr: String): Map<String, Any?>? {
+            return try {
+                val startIdx = jsonStr.indexOf('{')
+                val cleaned = if (startIdx >= 0) jsonStr.substring(startIdx) else jsonStr
+                val element = jsonParser.parseToJsonElement(cleaned).jsonObject
+                val map = mutableMapOf<String, Any?>()
+
+                element["request_id"]?.jsonPrimitive?.contentOrNull?.let { map["request_id"] = it }
+                element["confidence"]?.jsonPrimitive?.doubleOrNull?.let { map["confidence"] = it }
+                element["needs_clarification"]?.jsonPrimitive?.booleanOrNull?.let { map["needs_clarification"] = it }
+                element["clarification_prompt"]?.jsonPrimitive?.contentOrNull?.let { map["clarification_prompt"] = it }
+                element["text"]?.jsonPrimitive?.contentOrNull?.let { map["text"] = it }
+
+                // Legacy nested "action" schema
+                element["action"]?.jsonObject?.let { actionObj ->
+                    map["action"] = parseActionObject(actionObj)
+                }
+
+                // Real `needle3` ELF binary "function_calls" array schema
+                if (map["action"] == null) {
+                    val fnCalls = element["function_calls"]?.jsonArray
+                    val firstCall = fnCalls?.firstOrNull()?.jsonObject
+                    if (firstCall != null) {
+                        val fnName = firstCall["name"]?.jsonPrimitive?.contentOrNull
+                            ?: firstCall["function"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
+                        val rawArgs = firstCall["arguments"]?.jsonObject
+                            ?: firstCall["function"]?.jsonObject?.get("arguments")?.jsonObject
+                        if (!fnName.isNullOrBlank()) {
+                            val normalizedIntent = DexterContractValidator.normalizeIntent(fnName)
+                            val paramsMap = mutableMapOf<String, Any?>()
+                            rawArgs?.let { argsObj ->
+                                for ((k, v) in argsObj) {
+                                    paramsMap[k] = extractJsonPrimitiveValue(v)
+                                }
+                            }
+                            map["action"] = mapOf(
+                                "intent" to normalizedIntent,
+                                "actor_type" to "DEXTER",
+                                "confirmed" to !DexterContractValidator.isDestructive(normalizedIntent),
+                                "parameters" to paramsMap
+                            )
+                            if (map["confidence"] == null || (map["confidence"] as? Double ?: 0.0) == 0.0) {
+                                map["confidence"] = 0.85
+                            }
+                        }
+                    }
+                }
+
+                map
+            } catch (e: Exception) {
+                Log.e(TAG, "Error parsing Needle output JSON: ${e.message}")
+                null
+            }
+        }
+
+        private fun parseActionObject(actionObj: JsonObject): Map<String, Any?> {
+            val actionMap = mutableMapOf<String, Any?>()
+            actionObj["intent"]?.jsonPrimitive?.contentOrNull?.let { actionMap["intent"] = it }
+            actionObj["actor_type"]?.jsonPrimitive?.contentOrNull?.let { actionMap["actor_type"] = it }
+            actionObj["confirmed"]?.jsonPrimitive?.booleanOrNull?.let { actionMap["confirmed"] = it }
+            actionObj["parameters"]?.jsonObject?.let { paramsObj ->
+                val paramsMap = mutableMapOf<String, Any?>()
+                for ((k, v) in paramsObj) {
+                    paramsMap[k] = extractJsonPrimitiveValue(v)
+                }
+                actionMap["parameters"] = paramsMap
+            }
+            return actionMap
+        }
+
+        private fun extractJsonPrimitiveValue(v: JsonElement): Any {
+            return when {
+                v is JsonPrimitive && v.isString -> v.content
+                v is JsonPrimitive && v.longOrNull != null -> v.long
+                v is JsonPrimitive && v.doubleOrNull != null -> v.double
+                v is JsonPrimitive && v.booleanOrNull != null -> v.boolean
+                else -> v.toString()
+            }
+        }
     }
 
     private val httpClient = OkHttpClient.Builder()
@@ -26,9 +114,27 @@ class NeedleHttpClient(
         .readTimeout(4, TimeUnit.SECONDS)
         .build()
 
-    private val jsonParser = Json {
-        ignoreUnknownKeys = true
-        isLenient = true
+    /**
+     * Queries the running Needle 3 localhost HTTP server (`POST /complete`).
+     */
+    suspend fun queryLiveDaemon(userText: String, requestId: String = "req_needle"): ValidatedEnvelope? = withContext(Dispatchers.IO) {
+        val rawMap = queryNeedle(userText) ?: return@withContext null
+        if (rawMap["request_id"] == null) {
+            val mutable = rawMap.toMutableMap()
+            mutable["request_id"] = requestId
+            return@withContext try {
+                DexterContractValidator.validateEnvelope(mutable)
+            } catch (e: Exception) {
+                Log.w(TAG, "Needle daemon contract validation notice: ${e.message}")
+                null
+            }
+        }
+        return@withContext try {
+            DexterContractValidator.validateEnvelope(rawMap)
+        } catch (e: Exception) {
+            Log.w(TAG, "Needle daemon contract validation notice: ${e.message}")
+            null
+        }
     }
 
     /**
@@ -40,7 +146,6 @@ class NeedleHttpClient(
         // Tier 1 Fast-Path Check
         val fastPath = DexterIntentRouter.parse(trimmed)
         if (!fastPath.isNegationOrClarification && fastPath.intent != "UNKNOWN") {
-            // High confidence fast path match (~1-5 ms)
             val actionContract = ActionContract(
                 intent = fastPath.intent,
                 parameters = fastPath.parameters,
@@ -63,10 +168,9 @@ class NeedleHttpClient(
                 return@withContext DexterContractValidator.validateEnvelope(proposal)
             }
         } catch (e: Exception) {
-            Log.w(TAG, "Tier 2 Needle 3 query failed, falling back to fast-path: ${e.message}")
+            Log.w(TAG, "Tier 2 Needle 3 query failed, falling back: ${e.message}")
         }
 
-        // Fallback: If Tier 2 is cold or unreachable, return fast path envelope or clarification
         if (fastPath.isNegationOrClarification && fastPath.intent == "NEGATION_SAFETY") {
             ValidatedEnvelope(
                 requestId = requestId,
@@ -85,16 +189,14 @@ class NeedleHttpClient(
         }
     }
 
-    private fun queryNeedle(text: String): Map<String, Any?>? {
+    fun queryNeedleRaw(text: String): String? {
         return try {
-            // 1. Reset conversation state
             val resetRequest = Request.Builder()
                 .url("$baseUrl/reset")
                 .post("{}".toRequestBody(JSON_MEDIA_TYPE))
                 .build()
             httpClient.newCall(resetRequest).execute().close()
 
-            // 2. Complete inference
             val payload = buildJsonObject {
                 put("input", text)
             }.toString()
@@ -106,50 +208,15 @@ class NeedleHttpClient(
 
             httpClient.newCall(completeRequest).execute().use { response ->
                 if (!response.isSuccessful) return null
-                val bodyStr = response.body?.string() ?: return null
-                parseEnvelopeJson(bodyStr)
+                response.body?.string()
             }
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             null
         }
     }
 
-    private fun parseEnvelopeJson(jsonStr: String): Map<String, Any?>? {
-        return try {
-            val element = jsonParser.parseToJsonElement(jsonStr).jsonObject
-            val map = mutableMapOf<String, Any?>()
-
-            element["request_id"]?.jsonPrimitive?.contentOrNull?.let { map["request_id"] = it }
-            element["confidence"]?.jsonPrimitive?.doubleOrNull?.let { map["confidence"] = it }
-            element["needs_clarification"]?.jsonPrimitive?.booleanOrNull?.let { map["needs_clarification"] = it }
-            element["clarification_prompt"]?.jsonPrimitive?.contentOrNull?.let { map["clarification_prompt"] = it }
-
-            element["action"]?.jsonObject?.let { actionObj ->
-                val actionMap = mutableMapOf<String, Any?>()
-                actionObj["intent"]?.jsonPrimitive?.contentOrNull?.let { actionMap["intent"] = it }
-                actionObj["actor_type"]?.jsonPrimitive?.contentOrNull?.let { actionMap["actor_type"] = it }
-                actionObj["confirmed"]?.jsonPrimitive?.booleanOrNull?.let { actionMap["confirmed"] = it }
-
-                actionObj["parameters"]?.jsonObject?.let { paramsObj ->
-                    val paramsMap = mutableMapOf<String, Any?>()
-                    for ((k, v) in paramsObj) {
-                        paramsMap[k] = when {
-                            v is JsonPrimitive && v.isString -> v.content
-                            v is JsonPrimitive && v.longOrNull != null -> v.long
-                            v is JsonPrimitive && v.doubleOrNull != null -> v.double
-                            v is JsonPrimitive && v.booleanOrNull != null -> v.boolean
-                            else -> v.toString()
-                        }
-                    }
-                    actionMap["parameters"] = paramsMap
-                }
-                map["action"] = actionMap
-            }
-
-            map
-        } catch (e: Exception) {
-            Log.e(TAG, "Error parsing Needle proposal JSON", e)
-            null
-        }
+    private fun queryNeedle(text: String): Map<String, Any?>? {
+        val bodyStr = queryNeedleRaw(text) ?: return null
+        return parseNeedleOutputToEnvelope(bodyStr)
     }
 }
