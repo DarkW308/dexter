@@ -41,8 +41,12 @@ class DexterActionExecutor(
     suspend fun executeContract(action: ActionContract): ActionResult {
         val intent = action.intent.uppercase().trim()
 
+        val isBulkMatrixDelete = intent == "MATRIX_DELETE" &&
+            (action.parameters["is_bulk"] == true ||
+                (action.parameters["target_query"] as? String).equals("ALL", ignoreCase = true))
+
         // Enforce Confirmation for destructive operations unless explicitly confirmed
-        if (DexterContractValidator.isDestructive(intent) && !action.confirmed) {
+        if ((DexterContractValidator.isDestructive(intent) || isBulkMatrixDelete) && !action.confirmed) {
             val prompt = when (intent) {
                 "COMPLETE_TASK" -> {
                     val id = action.parameters["task_id"] as? Long ?: 0L
@@ -61,6 +65,11 @@ class DexterActionExecutor(
                 "CANCEL_ALARMS" -> {
                     val alarms = alarmRepo.queryPendingAlarms()
                     "Cancel all ${alarms.size} active alarms? Confirm?"
+                }
+                "MATRIX_DELETE" -> {
+                    val segId = (action.parameters["segment"] as? Number)?.toInt() ?: 1
+                    val segTitle = DexterCapabilityMatrix.getSegment(segId)?.segmentTitle ?: "Segment #$segId"
+                    "Delete matching records in $segTitle? Confirm?"
                 }
                 else -> "Execute destructive action $intent? Confirm?"
             }
@@ -222,17 +231,8 @@ class DexterActionExecutor(
             // 3b. COMPLETE_TASK_TITLE
             "COMPLETE_TASK_TITLE" -> {
                 val rawTitle = (action.parameters["title"] as? String)?.trim() ?: ""
-                val pending = taskRepo.listPendingTasks()
-                val isPronoun = rawTitle.isEmpty() || rawTitle.equals("this", ignoreCase = true) ||
-                        rawTitle.equals("this task", ignoreCase = true) || rawTitle.equals("the task", ignoreCase = true) ||
-                        rawTitle.equals("it", ignoreCase = true) || rawTitle.equals("current task", ignoreCase = true)
-
-                val targetTask = if (isPronoun) {
-                    pending.firstOrNull()
-                } else {
-                    pending.firstOrNull { it.title.equals(rawTitle, ignoreCase = true) }
-                        ?: pending.firstOrNull { it.title.contains(rawTitle, ignoreCase = true) }
-                }
+                val isPronoun = isTaskPronoun(rawTitle)
+                val targetTask = resolvePendingTaskMatch(rawTitle)
 
                 if (targetTask != null) {
                     val success = taskRepo.completeTask(targetTask.id, completionSource = "DEXTER_RECORDED", actorType = action.actorType)
@@ -254,7 +254,7 @@ class DexterActionExecutor(
                         )
                     }
                 } else {
-                    val msg = if (isPronoun) "You have no active pending tasks to complete." else "Could not find a pending task matching '$rawTitle'."
+                    val msg = if (isPronoun) "You have no active pending tasks to complete." else "No matching record found in Tasks for '$rawTitle'."
                     ActionResult(
                         success = false,
                         intent = "COMPLETE_TASK_TITLE",
@@ -264,19 +264,11 @@ class DexterActionExecutor(
                 }
             }
 
-            // 3c. CANCEL_TASK_TITLE
+            // 3c. CANCEL_TASK_TITLE (matches both pending and completed tasks)
             "CANCEL_TASK_TITLE" -> {
                 val rawTitle = (action.parameters["title"] as? String)?.trim() ?: ""
-                val pending = taskRepo.listPendingTasks()
-                val isPronoun = rawTitle.isEmpty() || rawTitle.equals("this", ignoreCase = true) ||
-                        rawTitle.equals("this task", ignoreCase = true) || rawTitle.equals("it", ignoreCase = true)
-
-                val targetTask = if (isPronoun) {
-                    pending.firstOrNull()
-                } else {
-                    pending.firstOrNull { it.title.equals(rawTitle, ignoreCase = true) }
-                        ?: pending.firstOrNull { it.title.contains(rawTitle, ignoreCase = true) }
-                }
+                val isPronoun = isTaskPronoun(rawTitle)
+                val targetTask = resolvePendingTaskMatch(rawTitle, includeCompleted = true)
 
                 if (targetTask != null) {
                     val success = taskRepo.deleteTask(targetTask.id)
@@ -284,7 +276,7 @@ class DexterActionExecutor(
                         ActionResult(
                             success = true,
                             intent = "CANCEL_TASK_TITLE",
-                            message = "Cancelled task '${targetTask.title}'.",
+                            message = "Deleted task '${targetTask.title}'.",
                             entityType = "TASK",
                             entityId = targetTask.id
                         )
@@ -292,12 +284,12 @@ class DexterActionExecutor(
                         ActionResult(
                             success = false,
                             intent = "CANCEL_TASK_TITLE",
-                            message = "Could not cancel task '${targetTask.title}'.",
+                            message = "Could not delete task '${targetTask.title}'.",
                             errorCode = "UPDATE_FAILED"
                         )
                     }
                 } else {
-                    val msg = if (isPronoun) "You have no active pending tasks to cancel." else "Could not find a pending task matching '$rawTitle'."
+                    val msg = if (isPronoun) "You have no tasks to delete." else "No matching record found in Tasks for '$rawTitle'."
                     ActionResult(
                         success = false,
                         intent = "CANCEL_TASK_TITLE",
@@ -769,10 +761,18 @@ class DexterActionExecutor(
 
             // 19. CREATE_ALARM
             "CREATE_ALARM" -> {
-                val label = action.parameters["label"] as? String ?: "Reminder"
                 val rawTime = (action.parameters["alarm_time"] as? Number)?.toLong()
                     ?: (action.parameters["alarmTime"] as? Number)?.toLong()
-                    ?: (System.currentTimeMillis() + 60000L)
+                    ?: 0L
+                if (rawTime <= 0L) {
+                    return ActionResult(
+                        success = false,
+                        intent = "CREATE_ALARM",
+                        message = "Couldn't set alarm — what time should it ring?",
+                        errorCode = "MISSING_REQUIRED_SLOT"
+                    )
+                }
+                val label = (action.parameters["label"] as? String)?.trim()?.ifBlank { null } ?: "Reminder"
                 val repeatDays = action.parameters["repeat_days"] as? String ?: ""
 
                 // Ensure alarmTime is in milliseconds (if passed in seconds, convert)
@@ -791,24 +791,30 @@ class DexterActionExecutor(
                 ActionResult(
                     success = true,
                     intent = "CREATE_ALARM",
-                    message = "Set reminder for '$label' at $timeStr.",
+                    message = "Alarm set for $timeStr: '$label'.",
                     entityType = "ALARM",
                     entityId = alarm.id,
                     data = mapOf("alarm" to alarm)
                 )
             }
 
-            // 20. LOG_INTERACTION (People & Relationships - Segment 8)
+            // 20. LOG_INTERACTION (People & Relationships - Segment 8; reuses existing contact via fuzzy match)
             "LOG_INTERACTION" -> {
-                val person = action.parameters["person"] as? String ?: "Contact"
+                val person = (action.parameters["person"] as? String)?.trim().orEmpty().ifBlank { "Contact" }
                 val topic = action.parameters["topic"] as? String ?: (action.parameters["note"] as? String ?: "Conversation")
                 val type = action.parameters["interactionType"] as? String ?: (action.parameters["interaction_type"] as? String ?: "Call")
-                val contactId = repository.createPerson(name = person, relationType = "Acquaintance", requestId = reqId)
+                val existingPeople = repository.listPeople()
+                val existing = existingPeople.firstOrNull { it.name.equals(person, ignoreCase = true) }
+                    ?: existingPeople
+                        .map { it to com.aistudio.dexter.data.db.DexterDatabaseHelper.scoreEntityCandidate(person, it.name) }
+                        .filter { it.second >= 0.70 }
+                        .maxByOrNull { it.second }?.first
+                val contactId = existing?.id ?: repository.createPerson(name = person, relationType = "Acquaintance", requestId = reqId)
                 repository.createInteraction(personId = contactId, note = topic, interactionType = type, requestId = reqId)
                 ActionResult(
                     success = true,
                     intent = "LOG_INTERACTION",
-                    message = "Logged $type with $person regarding $topic.",
+                    message = "Logged $type with ${existing?.name ?: person} regarding $topic.",
                     entityType = "RELATIONSHIP",
                     entityId = contactId
                 )
@@ -990,10 +996,17 @@ class DexterActionExecutor(
             }
 
             "COMPLETE_HABIT" -> {
-                val habitName = action.parameters["name"] as? String ?: ""
+                val habitName = (action.parameters["name"] as? String)?.trim() ?: ""
                 val habits = repository.listHabits()
-                val target = habits.firstOrNull { it.name.contains(habitName, ignoreCase = true) }
-                    ?: habits.firstOrNull { !it.isDoneToday }
+                val target = if (habitName.isBlank()) {
+                    habits.firstOrNull { !it.isDoneToday }
+                } else {
+                    habits.firstOrNull { it.name.equals(habitName, ignoreCase = true) }
+                        ?: habits.firstOrNull { it.name.contains(habitName, ignoreCase = true) }
+                        ?: habits.map { it to com.aistudio.dexter.data.db.DexterDatabaseHelper.scoreEntityCandidate(habitName, it.name) }
+                            .filter { it.second >= 0.45 }
+                            .maxByOrNull { it.second }?.first
+                }
                 if (target != null) {
                     repository.toggleHabitDoneToday(target.id)
                     ActionResult(
@@ -1007,7 +1020,7 @@ class DexterActionExecutor(
                     ActionResult(
                         success = false,
                         intent = "COMPLETE_HABIT",
-                        message = "Could not find an active habit matching '$habitName'.",
+                        message = "No matching record found in Habits for '$habitName'.",
                         errorCode = "HABIT_NOT_FOUND"
                     )
                 }
@@ -1123,6 +1136,34 @@ class DexterActionExecutor(
                 )
             }
 
+            "CREATE_ATTENTION" -> {
+                val title = (action.parameters["title"] as? String)?.trim().orEmpty()
+                val urgency = (action.parameters["urgency"] as? String)?.trim()?.ifBlank { null } ?: "Normal"
+                val detail = (action.parameters["detail"] as? String)?.trim() ?: ""
+                val category = (action.parameters["category"] as? String)?.trim()?.ifBlank { null } ?: "SYSTEM"
+                val id = repository.createAttentionEvent(title = title, urgency = urgency, category = category, detail = detail, requestId = reqId)
+                ActionResult(
+                    success = id > 0L,
+                    intent = "CREATE_ATTENTION",
+                    message = if (id > 0L) "Added $urgency alert: '$title'." else "Could not create alert.",
+                    entityType = "ATTENTION",
+                    entityId = id
+                )
+            }
+
+            "UNDO_LAST_ACTION" -> {
+                val dbHelper = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context ?: repository.context)
+                val rolledBack = dbHelper.rollbackLastAction()
+                if (rolledBack) {
+                    DexterRepository.notifyDataChanged()
+                }
+                ActionResult(
+                    success = rolledBack,
+                    intent = "UNDO_LAST_ACTION",
+                    message = if (rolledBack) "Undone, sir. The last action has been rolled back." else "Nothing to undo within the 5-second window."
+                )
+            }
+
             // Segment 14: Daily Briefings & Evening Summaries
             "EVENING_SUMMARY" -> {
                 val report = repository.getComprehensiveEndOfDaySummary()
@@ -1228,6 +1269,33 @@ class DexterActionExecutor(
                 )
             }
 
+            // 23. Uniform 16-Segment Matrix CRUD (CREATE / COUNT / LIST / UPDATE / DELETE)
+            "MATRIX_CREATE", "MATRIX_COUNT", "MATRIX_LIST", "MATRIX_UPDATE", "MATRIX_DELETE" -> {
+                executeMatrixCrud(intent, action.parameters, reqId)
+            }
+
+            "MISSING_SLOT", "CLARIFY_MISSING_SLOT" -> {
+                val prompt = (action.parameters["message"] as? String)
+                    ?: (action.parameters["prompt"] as? String)
+                    ?: "Missing required details — please specify."
+                ActionResult(
+                    success = false,
+                    intent = intent,
+                    message = prompt,
+                    errorCode = "MISSING_REQUIRED_SLOT"
+                )
+            }
+
+            "UNRECOGNIZED_COMMAND" -> {
+                val raw = action.parameters["query"] as? String ?: ""
+                ActionResult(
+                    success = false,
+                    intent = intent,
+                    message = "Couldn't match an action for '$raw'. Try 'create a task about ...', 'how many tasks are pending', or 'make <item> high priority'.",
+                    errorCode = "UNRECOGNIZED_COMMAND"
+                )
+            }
+
             else -> {
                 ActionResult(
                     success = false,
@@ -1236,6 +1304,215 @@ class DexterActionExecutor(
                     errorCode = "UNSUPPORTED_INTENT"
                 )
             }
+        }
+    }
+
+    private fun isTaskPronoun(rawTitle: String): Boolean {
+        return rawTitle.isEmpty() || rawTitle.equals("this", ignoreCase = true) ||
+            rawTitle.equals("this task", ignoreCase = true) || rawTitle.equals("the task", ignoreCase = true) ||
+            rawTitle.equals("it", ignoreCase = true) || rawTitle.equals("current task", ignoreCase = true)
+    }
+
+    private fun resolvePendingTaskMatch(
+        rawTitle: String,
+        includeCompleted: Boolean = false
+    ): com.aistudio.dexter.data.model.TaskItem? {
+        val candidates = if (includeCompleted) {
+            taskRepo.getAllTasks().filter { it.status.name != "CANCELLED" }
+        } else {
+            taskRepo.listPendingTasks()
+        }
+        if (isTaskPronoun(rawTitle)) return candidates.firstOrNull()
+        candidates.firstOrNull { it.title.equals(rawTitle, ignoreCase = true) }?.let { return it }
+        candidates.firstOrNull { it.title.contains(rawTitle, ignoreCase = true) }?.let { return it }
+
+        val cleanPhrase = com.aistudio.dexter.data.db.DexterDatabaseHelper.extractEntityQueryTokens(rawTitle).joinToString(" ")
+        if (cleanPhrase.isNotBlank()) {
+            candidates.firstOrNull { it.title.equals(cleanPhrase, ignoreCase = true) }?.let { return it }
+        }
+        return candidates
+            .map { it to com.aistudio.dexter.data.db.DexterDatabaseHelper.scoreEntityCandidate(rawTitle, it.title, it.notes) }
+            .filter { it.second >= 0.45 }
+            .maxByOrNull { it.second }
+            ?.first
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    private fun executeMatrixCrud(intent: String, params: Map<String, Any?>, reqId: String): ActionResult {
+        val segId = (params["segment"] as? Number)?.toInt() ?: (params["segment_id"] as? Number)?.toInt() ?: 1
+        val tableName = (params["table"] as? String)?.trim()?.ifBlank { null }
+        val target = DexterCapabilityMatrix.resolveTarget(segId, tableName)
+            ?: return ActionResult(false, intent, "Unknown database segment #$segId.", errorCode = "UNKNOWN_SEGMENT")
+        val seg = target.segment
+        val labelNoun = target.subTable?.tableName?.replace("_", " ") ?: seg.segmentKey
+        val dbHelper = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context ?: repository.context)
+        val filterStatus = (params["filter_status"] as? String)?.trim()
+        val targetQuery = (params["target_query"] as? String)?.trim() ?: ""
+        val fields = (params["fields"] as? Map<String, Any?>) ?: emptyMap()
+
+        return when (intent) {
+            "MATRIX_COUNT" -> {
+                val count = dbHelper.countSegment(segId, filterStatus, target.tableName)
+                val qual = when (filterStatus?.uppercase()) {
+                    "PENDING" -> "pending "
+                    "COMPLETED", "DONE" -> "completed "
+                    "ACTIVE", "ENABLED" -> "active "
+                    else -> ""
+                }
+                ActionResult(
+                    success = true,
+                    intent = intent,
+                    message = "You have $count $qual$labelNoun.",
+                    entityType = seg.segmentKey.uppercase(),
+                    data = mapOf("segment" to segId, "table" to target.tableName, "count" to count, "filter_status" to (filterStatus ?: "ALL"))
+                )
+            }
+
+            "MATRIX_LIST" -> {
+                val rows = dbHelper.listSegment(segId, filterStatus, targetQuery.ifBlank { null }, limit = 5, tableName = target.tableName)
+                if (rows.isEmpty()) {
+                    val msg = if (targetQuery.isNotBlank()) {
+                        "No matching record found in ${seg.segmentTitle} for '$targetQuery'."
+                    } else {
+                        "No records found in ${seg.segmentTitle}."
+                    }
+                    ActionResult(
+                        success = targetQuery.isBlank(),
+                        intent = intent,
+                        message = msg,
+                        entityType = seg.segmentKey.uppercase(),
+                        errorCode = if (targetQuery.isNotBlank()) "ENTITY_NOT_FOUND" else null,
+                        data = mapOf("segment" to segId, "table" to target.tableName, "count" to 0, "rows" to rows)
+                    )
+                } else {
+                    val preview = rows.take(3).joinToString("; ") { row ->
+                        row[target.displayColumn]?.toString()?.ifBlank { null }
+                            ?: target.secondaryTextColumn?.let { row[it]?.toString() }
+                            ?: "#${row["id"]}"
+                    }
+                    ActionResult(
+                        success = true,
+                        intent = intent,
+                        message = "${seg.segmentTitle} (${rows.size} shown): $preview.",
+                        entityType = seg.segmentKey.uppercase(),
+                        data = mapOf("segment" to segId, "table" to target.tableName, "count" to rows.size, "rows" to rows)
+                    )
+                }
+            }
+
+            "MATRIX_CREATE" -> {
+                for (fs in target.fieldSchemas.filter { it.requiredOnCreate }) {
+                    val present = fields.entries.any { (k, v) ->
+                        v != null && v.toString().isNotBlank() &&
+                            (k.equals(fs.columnName, true) || fs.paramAliases.any { it.equals(k, true) })
+                    }
+                    if (!present) {
+                        return ActionResult(
+                            success = false,
+                            intent = intent,
+                            message = "Missing required '${fs.columnName}' for ${seg.segmentTitle}.",
+                            errorCode = "MISSING_REQUIRED_SLOT"
+                        )
+                    }
+                }
+                val id = dbHelper.createSegmentRecord(segId, fields, reqId, target.tableName)
+                if (id > 0L) {
+                    DexterRepository.notifyDataChanged()
+                    val title = fields[target.displayColumn]?.toString()
+                        ?: fields["title"]?.toString()
+                        ?: fields["name"]?.toString()
+                        ?: fields["label"]?.toString()
+                        ?: "#$id"
+                    ActionResult(
+                        success = true,
+                        intent = intent,
+                        message = "Created '${title}' in ${seg.segmentTitle}.",
+                        entityType = seg.segmentKey.uppercase(),
+                        entityId = id
+                    )
+                } else {
+                    ActionResult(false, intent, "Could not create record in ${seg.segmentTitle}.", errorCode = "CREATE_FAILED")
+                }
+            }
+
+            "MATRIX_UPDATE" -> {
+                if (targetQuery.isBlank()) {
+                    return ActionResult(false, intent, "Which record in ${seg.segmentTitle} should I update?", errorCode = "MISSING_REQUIRED_SLOT")
+                }
+                if (fields.isEmpty()) {
+                    return ActionResult(false, intent, "What change should I make to '$targetQuery'?", errorCode = "MISSING_REQUIRED_SLOT")
+                }
+                var (resolved, updated) = dbHelper.updateSegmentRecord(segId, targetQuery, fields, reqId, target.tableName)
+                var finalSeg = seg
+                if (resolved == null && segId in setOf(5, 11, 12)) {
+                    for (altId in listOf(5, 11, 12).filter { it != segId }) {
+                        val altAttempt = dbHelper.updateSegmentRecord(altId, targetQuery, fields, reqId)
+                        if (altAttempt.first != null) {
+                            resolved = altAttempt.first
+                            updated = altAttempt.second
+                            finalSeg = DexterCapabilityMatrix.getSegment(altId) ?: finalSeg
+                            break
+                        }
+                    }
+                }
+                if (resolved == null) {
+                    ActionResult(
+                        success = false,
+                        intent = intent,
+                        message = "No matching record found in ${seg.segmentTitle} for '$targetQuery'.",
+                        errorCode = "ENTITY_NOT_FOUND"
+                    )
+                } else if (updated > 0) {
+                    DexterRepository.notifyDataChanged()
+                    val changedSummary = fields.entries.joinToString(", ") { "${it.key}=${it.value}" }
+                    ActionResult(
+                        success = true,
+                        intent = intent,
+                        message = "Updated '${resolved!!.displayValue}' in ${finalSeg.segmentTitle} ($changedSummary).",
+                        entityType = finalSeg.segmentKey.uppercase(),
+                        entityId = resolved!!.recordId
+                    )
+                } else {
+                    ActionResult(false, intent, "Found '${resolved!!.displayValue}', but no valid fields were updated.", errorCode = "UPDATE_FAILED")
+                }
+            }
+
+            "MATRIX_DELETE" -> {
+                if (targetQuery.isBlank()) {
+                    return ActionResult(false, intent, "Which record in ${seg.segmentTitle} should I delete?", errorCode = "MISSING_REQUIRED_SLOT")
+                }
+                var resolved = dbHelper.deleteSegmentRecord(segId, targetQuery, reqId, target.tableName)
+                var finalSeg = seg
+                if (resolved == null && segId in setOf(5, 11, 12)) {
+                    for (altId in listOf(5, 11, 12).filter { it != segId }) {
+                        val altResolved = dbHelper.deleteSegmentRecord(altId, targetQuery, reqId)
+                        if (altResolved != null) {
+                            resolved = altResolved
+                            finalSeg = DexterCapabilityMatrix.getSegment(altId) ?: finalSeg
+                            break
+                        }
+                    }
+                }
+                if (resolved == null) {
+                    ActionResult(
+                        success = false,
+                        intent = intent,
+                        message = "No matching record found in ${seg.segmentTitle} for '$targetQuery'.",
+                        errorCode = "ENTITY_NOT_FOUND"
+                    )
+                } else {
+                    DexterRepository.notifyDataChanged()
+                    ActionResult(
+                        success = true,
+                        intent = intent,
+                        message = "Deleted '${resolved!!.displayValue}' from ${finalSeg.segmentTitle}.",
+                        entityType = finalSeg.segmentKey.uppercase(),
+                        entityId = resolved!!.recordId
+                    )
+                }
+            }
+
+            else -> ActionResult(false, intent, "Unsupported matrix op $intent", errorCode = "UNSUPPORTED_INTENT")
         }
     }
 
@@ -1250,11 +1527,18 @@ class DexterActionExecutor(
                     intent = "NEGATION_SAFETY",
                     message = "Understood. Action was safely cancelled."
                 )
+            } else if (parsedIntent.intent == "MISSING_SLOT") {
+                ActionResult(
+                    success = false,
+                    intent = "MISSING_SLOT",
+                    message = parsedIntent.confirmationPrompt ?: "Missing required details — please clarify.",
+                    errorCode = "MISSING_REQUIRED_SLOT"
+                )
             } else {
                 ActionResult(
                     success = false,
                     intent = "UNKNOWN",
-                    message = "I couldn't quite understand. You can ask for tasks, log expenses, take notes, or ask for your daily briefing.",
+                    message = parsedIntent.confirmationPrompt ?: "I couldn't match a database command. Try naming the action and target.",
                     errorCode = "CLARIFICATION_NEEDED"
                 )
             }
@@ -1279,18 +1563,7 @@ class DexterActionExecutor(
             }
         }
 
-        // Bridge to contract format
-        val params = mutableMapOf<String, Any?>()
-        parsedIntent.parameters.forEach { (k, v) ->
-            if (k == "taskId") params["task_id"] = v
-            else if (k == "amountRupees") params["amount"] = v
-            else if (k == "amountMinor") {
-                params["amountMinor"] = v
-                params["amount"] = (v as Long) / 100.0
-            }
-            else params[k] = v
-        }
-
+        val params = DexterContractValidator.normalizeActionParameters(parsedIntent.parameters)
         val contract = ActionContract(
             intent = parsedIntent.intent,
             parameters = params,

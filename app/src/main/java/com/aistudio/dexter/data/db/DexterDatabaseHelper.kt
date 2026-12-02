@@ -32,7 +32,67 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
             if (tokens.isEmpty()) return ""
             return tokens.joinToString(" ") { "$it*" }
         }
+
+        /**
+         * Strips command/modifier stop-words before fuzzy matching entities across all 16 tables.
+         */
+        fun extractEntityQueryTokens(rawTarget: String): List<String> {
+            val allWords = rawTarget.lowercase()
+                .replace(Regex("[^a-z0-9\\s]"), " ")
+                .trim()
+                .split(Regex("\\s+"))
+                .filter { it.isNotBlank() }
+            if (allWords.isEmpty()) return emptyList()
+            val stripped = allWords.filter { it !in com.aistudio.dexter.engine.DexterCapabilityMatrix.GENERIC_STOP_WORDS }
+            return if (stripped.isNotEmpty()) stripped else allWords
+        }
+
+        /**
+         * Scores how closely a candidate DB row matches a natural-language entity target.
+         * Returns a value in [0.0, 1.0]. Values >= 0.45 indicate a confident match.
+         */
+        fun scoreEntityCandidate(rawQuery: String, candidateDisplay: String, candidateSecondary: String = ""): Double {
+            val queryTokens = extractEntityQueryTokens(rawQuery)
+            if (queryTokens.isEmpty()) return 0.0
+            val cleanPhrase = queryTokens.joinToString(" ")
+            val dispLower = candidateDisplay.lowercase().trim()
+            val secLower = candidateSecondary.lowercase().trim()
+            if (dispLower.isBlank() && secLower.isBlank()) return 0.0
+
+            if (dispLower == cleanPhrase) return 1.0
+            if (dispLower.contains(cleanPhrase)) {
+                val ratio = cleanPhrase.length.toDouble() / dispLower.length.coerceAtLeast(1)
+                return (0.85 + 0.15 * ratio).coerceAtMost(0.99)
+            }
+            if (cleanPhrase.contains(dispLower) && dispLower.length >= 3) {
+                return 0.86
+            }
+
+            val dispWords = dispLower.replace(Regex("[^a-z0-9\\s]"), " ").split(Regex("\\s+")).filter { it.isNotBlank() }
+            val secWords = secLower.replace(Regex("[^a-z0-9\\s]"), " ").split(Regex("\\s+")).filter { it.isNotBlank() }
+
+            var hitScore = 0.0
+            for (qt in queryTokens) {
+                when {
+                    dispWords.any { it == qt } -> hitScore += 1.0
+                    dispWords.any { it.startsWith(qt) || qt.startsWith(it) || it.contains(qt) } -> hitScore += 0.78
+                    secWords.any { it == qt } -> hitScore += 0.65
+                    secWords.any { it.contains(qt) } -> hitScore += 0.45
+                }
+            }
+            val normalized = hitScore / queryTokens.size.toDouble()
+            return normalized.coerceIn(0.0, 0.98)
+        }
     }
+
+    data class ResolvedEntityRow(
+        val segmentId: Int,
+        val tableName: String,
+        val recordId: Long,
+        val displayValue: String,
+        val score: Double,
+        val rowData: Map<String, Any?>
+    )
 
     private val keyStoreManager = com.aistudio.dexter.data.security.DexterKeyStoreManager.getInstance(context)
 
@@ -816,19 +876,34 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
     }
 
     /**
-     * Rolls back the most recent reversible action within its 5-second expiration window.
+     * Rolls back the most recent reversible action (or batch) within its 5-second expiration window.
      */
     fun rollbackLastAction(): Boolean {
         val db = writableDatabase
         db.beginTransaction()
         return try {
             val now = System.currentTimeMillis()
-            val cursor = db.rawQuery(
-                "SELECT * FROM undo_log WHERE expires_at >= ? ORDER BY created_at DESC LIMIT 1",
+            val topCursor = db.rawQuery(
+                "SELECT request_id, undo_id FROM undo_log WHERE expires_at >= ? ORDER BY created_at DESC, rowid DESC LIMIT 1",
                 arrayOf(now.toString())
             )
-            cursor.use {
-                if (it.moveToFirst()) {
+            val (topReqId, topUndoId) = topCursor.use {
+                if (it.moveToFirst()) (it.getString(0) ?: "") to it.getString(1) else return false
+            }
+            val batchCursor = if (topReqId.startsWith("undo_batch_")) {
+                db.rawQuery(
+                    "SELECT * FROM undo_log WHERE expires_at >= ? AND request_id = ? ORDER BY rowid DESC",
+                    arrayOf(now.toString(), topReqId)
+                )
+            } else {
+                db.rawQuery(
+                    "SELECT * FROM undo_log WHERE undo_id = ? LIMIT 1",
+                    arrayOf(topUndoId)
+                )
+            }
+            var rolledBackAny = false
+            batchCursor.use {
+                while (it.moveToNext()) {
                     val undoId = it.getString(it.getColumnIndexOrThrow("undo_id"))
                     val tableName = it.getString(it.getColumnIndexOrThrow("table_name"))
                     val recordId = it.getLong(it.getColumnIndexOrThrow("record_id"))
@@ -836,16 +911,381 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
 
                     if (actionType == "INSERT") {
                         db.delete(tableName, "id = ?", arrayOf(recordId.toString()))
+                    } else if (actionType == "UPDATE") {
+                        val snapshotJson = it.getString(it.getColumnIndexOrThrow("snapshot_json"))
+                        val cv = jsonSnapshotToContentValues(org.json.JSONObject(snapshotJson), excludeId = true)
+                        if (cv.size() > 0) {
+                            db.update(tableName, cv, "id = ?", arrayOf(recordId.toString()))
+                        }
+                    } else if (actionType == "DELETE") {
+                        val snapshotJson = it.getString(it.getColumnIndexOrThrow("snapshot_json"))
+                        val cv = jsonSnapshotToContentValues(org.json.JSONObject(snapshotJson), excludeId = false)
+                        if (cv.size() > 0) {
+                            db.insertWithOnConflict(tableName, null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        }
                     }
                     db.delete("undo_log", "undo_id = ?", arrayOf(undoId))
-                    db.setTransactionSuccessful()
-                    true
-                } else {
-                    false
+                    rolledBackAny = true
                 }
             }
+            if (rolledBackAny) {
+                db.setTransactionSuccessful()
+            }
+            rolledBackAny
         } finally {
             db.endTransaction()
+        }
+    }
+
+    private fun jsonSnapshotToContentValues(json: org.json.JSONObject, excludeId: Boolean): android.content.ContentValues {
+        val cv = android.content.ContentValues()
+        val keys = json.keys()
+        while (keys.hasNext()) {
+            val k = keys.next()
+            if (excludeId && k == "id") continue
+            val v = json.get(k)
+            when (v) {
+                org.json.JSONObject.NULL -> cv.putNull(k)
+                is Boolean -> cv.put(k, if (v) 1 else 0)
+                is Int -> cv.put(k, v)
+                is Long -> cv.put(k, v)
+                is Double -> cv.put(k, v)
+                else -> cv.put(k, v.toString())
+            }
+        }
+        return cv
+    }
+
+    fun readRowById(db: SQLiteDatabase, tableName: String, id: Long): Map<String, Any?>? {
+        db.rawQuery("SELECT * FROM $tableName WHERE id = ? LIMIT 1", arrayOf(id.toString())).use { c ->
+            if (!c.moveToFirst()) return null
+            return cursorRowToMap(c)
+        }
+    }
+
+    private fun cursorRowToMap(c: android.database.Cursor): Map<String, Any?> {
+        val map = LinkedHashMap<String, Any?>()
+        for (i in 0 until c.columnCount) {
+            val col = c.getColumnName(i)
+            val v: Any? = when (c.getType(i)) {
+                android.database.Cursor.FIELD_TYPE_NULL -> null
+                android.database.Cursor.FIELD_TYPE_INTEGER -> c.getLong(i)
+                android.database.Cursor.FIELD_TYPE_FLOAT -> c.getDouble(i)
+                android.database.Cursor.FIELD_TYPE_STRING -> c.getString(i)
+                else -> c.getString(i)
+            }
+            map[col] = v
+        }
+        return map
+    }
+
+    fun recordUndoSnapshot(
+        db: SQLiteDatabase,
+        segmentId: Int,
+        tableName: String,
+        recordId: Long,
+        actionType: String,
+        rowMap: Map<String, Any?>,
+        requestId: String = ""
+    ) {
+        val snapshot = org.json.JSONObject()
+        for ((k, v) in rowMap) {
+            snapshot.put(k, v ?: org.json.JSONObject.NULL)
+        }
+        val now = System.currentTimeMillis()
+        val undoValues = android.content.ContentValues().apply {
+            put("undo_id", java.util.UUID.randomUUID().toString())
+            put("request_id", requestId.ifBlank { "undo_${now}_$recordId" })
+            put("segment_id", segmentId)
+            put("table_name", tableName)
+            put("record_id", recordId)
+            put("action_type", actionType)
+            put("snapshot_json", snapshot.toString())
+            put("created_at", now)
+            put("expires_at", now + 5000L)
+        }
+        db.insert("undo_log", null, undoValues)
+    }
+
+    /**
+     * Executes an UPDATE on matching rows while recording a 5-second undo_log pre-image.
+     */
+    fun updateWhereWithUndo(
+        tableName: String,
+        segmentId: Int,
+        values: android.content.ContentValues,
+        whereClause: String?,
+        whereArgs: Array<String>?,
+        requestId: String = ""
+    ): Int {
+        val db = writableDatabase
+        db.beginTransaction()
+        return try {
+            val whereSql = if (whereClause.isNullOrBlank()) "" else " WHERE $whereClause"
+            val batchKey = requestId.ifBlank { "undo_batch_${System.nanoTime()}" }
+            db.rawQuery("SELECT * FROM $tableName$whereSql", whereArgs).use { c ->
+                while (c.moveToNext()) {
+                    val row = cursorRowToMap(c)
+                    val id = (row["id"] as? Number)?.toLong() ?: continue
+                    recordUndoSnapshot(db, segmentId, tableName, id, "UPDATE", row, batchKey)
+                }
+            }
+            val rows = db.update(tableName, values, whereClause, whereArgs)
+            db.setTransactionSuccessful()
+            rows
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Executes a DELETE on matching rows while recording a 5-second undo_log pre-image.
+     */
+    fun deleteWhereWithUndo(
+        tableName: String,
+        segmentId: Int,
+        whereClause: String?,
+        whereArgs: Array<String>?,
+        requestId: String = ""
+    ): Int {
+        val db = writableDatabase
+        db.beginTransaction()
+        return try {
+            val whereSql = if (whereClause.isNullOrBlank()) "" else " WHERE $whereClause"
+            val batchKey = requestId.ifBlank { "undo_batch_${System.nanoTime()}" }
+            db.rawQuery("SELECT * FROM $tableName$whereSql", whereArgs).use { c ->
+                while (c.moveToNext()) {
+                    val row = cursorRowToMap(c)
+                    val id = (row["id"] as? Number)?.toLong() ?: continue
+                    recordUndoSnapshot(db, segmentId, tableName, id, "DELETE", row, batchKey)
+                }
+            }
+            val rows = db.delete(tableName, whereClause, whereArgs)
+            db.setTransactionSuccessful()
+            rows
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    /**
+     * Generic 16-segment (and sub-table) fuzzy entity resolver.
+     * 1) Strips command/modifier stop-words,
+     * 2) Queries FTS5 (tasks_fts / knowledge_fts) when available,
+     * 3) Falls back to case-insensitive token-overlap scoring across displayColumn & secondaryTextColumn.
+     */
+    fun resolveEntity(segmentId: Int, rawTarget: String, tableName: String? = null): ResolvedEntityRow? {
+        val target = com.aistudio.dexter.engine.DexterCapabilityMatrix.resolveTarget(segmentId, tableName, rawTarget) ?: return null
+        val tokens = extractEntityQueryTokens(rawTarget)
+        if (tokens.isEmpty()) return null
+
+        val db = readableDatabase
+        val candidateRows = mutableListOf<Map<String, Any?>>()
+
+        // 1. Try FTS5 pre-filter when configured for the target
+        if (target.ftsTable != null) {
+            val ftsQuery = sanitizeFtsQuery(tokens.joinToString(" "))
+            if (ftsQuery.isNotBlank()) {
+                try {
+                    db.rawQuery(
+                        "SELECT t.* FROM ${target.tableName} t JOIN ${target.ftsTable} f ON t.id = f.rowid WHERE ${target.ftsTable} MATCH ? LIMIT 25",
+                        arrayOf(ftsQuery)
+                    ).use { c ->
+                        while (c.moveToNext()) candidateRows.add(cursorRowToMap(c))
+                    }
+                } catch (e: Exception) {
+                    Log.w(TAG, "FTS5 resolveEntity fallback for ${target.tableName}: ${e.message}")
+                }
+            }
+        }
+
+        // 2. Always include recent rows if FTS5 yielded none (handles partial typos / completed tasks / sub-tables)
+        if (candidateRows.isEmpty()) {
+            val whereClause = if (target.tableName == "tasks") "WHERE status != 'CANCELLED' " else ""
+            db.rawQuery("SELECT * FROM ${target.tableName} ${whereClause}ORDER BY id DESC LIMIT 200", null).use { c ->
+                while (c.moveToNext()) candidateRows.add(cursorRowToMap(c))
+            }
+        }
+
+        var best: ResolvedEntityRow? = null
+        var bestEffectiveScore = 0.0
+
+        for (row in candidateRows) {
+            val id = (row["id"] as? Number)?.toLong() ?: continue
+            val disp = row[target.displayColumn]?.toString()?.takeIf { it.isNotBlank() }
+                ?: target.secondaryTextColumn?.let { row[it]?.toString() }
+                ?: ""
+            val sec = target.secondaryTextColumn?.let { row[it]?.toString() } ?: ""
+            val rawScore = scoreEntityCandidate(rawTarget, disp, sec)
+            if (rawScore < 0.45) continue
+
+            val isActive = when (target.statusColumn) {
+                "status" -> row["status"]?.toString()?.uppercase() in setOf("PENDING", "ACTIVE", "IN_PROGRESS", "UNPROCESSED")
+                "is_enabled" -> (row["is_enabled"] as? Number)?.toInt() == 1
+                "is_done_today" -> (row["is_done_today"] as? Number)?.toInt() == 0
+                "is_acknowledged" -> (row["is_acknowledged"] as? Number)?.toInt() == 0
+                "is_completed" -> (row["is_completed"] as? Number)?.toInt() == 0
+                else -> false
+            }
+            val effectiveScore = rawScore + if (isActive) 0.02 else 0.0
+            if (effectiveScore > bestEffectiveScore) {
+                bestEffectiveScore = effectiveScore
+                best = ResolvedEntityRow(segmentId, target.tableName, id, disp, rawScore, row)
+            }
+        }
+        return best
+    }
+
+    fun countSegment(segmentId: Int, filterStatus: String? = null, tableName: String? = null): Int {
+        val target = com.aistudio.dexter.engine.DexterCapabilityMatrix.resolveTarget(segmentId, tableName) ?: return 0
+        val db = readableDatabase
+        val filterUpper = filterStatus?.trim()?.uppercase()
+        val whereClause = when {
+            filterUpper in setOf("PENDING", "ACTIVE", "OPEN", "UNPROCESSED", "ENABLED") && target.defaultPendingFilter != null ->
+                "WHERE ${target.defaultPendingFilter}"
+            filterUpper in setOf("COMPLETED", "DONE", "FINISHED", "PROCESSED", "DISABLED") && target.defaultCompletedFilter != null ->
+                "WHERE ${target.defaultCompletedFilter}"
+            filterUpper == "ALL" || filterUpper.isNullOrBlank() ->
+                if (target.tableName == "tasks") "WHERE status != 'CANCELLED'" else ""
+            else -> ""
+        }
+        return try {
+            db.rawQuery("SELECT COUNT(*) FROM ${target.tableName} $whereClause", null).use { c ->
+                if (c.moveToFirst()) c.getInt(0) else 0
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "countSegment notice for ${target.tableName}: ${e.message}")
+            0
+        }
+    }
+
+    fun listSegment(segmentId: Int, filterStatus: String? = null, searchQuery: String? = null, limit: Int = 10, tableName: String? = null): List<Map<String, Any?>> {
+        val target = com.aistudio.dexter.engine.DexterCapabilityMatrix.resolveTarget(segmentId, tableName, searchQuery) ?: return emptyList()
+        if (!searchQuery.isNullOrBlank()) {
+            val match = resolveEntity(segmentId, searchQuery, target.tableName)
+            return if (match != null) listOf(match.rowData) else emptyList()
+        }
+        val db = readableDatabase
+        val filterUpper = filterStatus?.trim()?.uppercase()
+        val whereClause = when {
+            filterUpper in setOf("PENDING", "ACTIVE", "OPEN", "UNPROCESSED", "ENABLED") && target.defaultPendingFilter != null ->
+                "WHERE ${target.defaultPendingFilter}"
+            filterUpper in setOf("COMPLETED", "DONE", "FINISHED", "PROCESSED", "DISABLED") && target.defaultCompletedFilter != null ->
+                "WHERE ${target.defaultCompletedFilter}"
+            target.tableName == "tasks" -> "WHERE status != 'CANCELLED'"
+            else -> ""
+        }
+        val out = mutableListOf<Map<String, Any?>>()
+        try {
+            db.rawQuery("SELECT * FROM ${target.tableName} $whereClause ORDER BY id DESC LIMIT ?", arrayOf(limit.toString())).use { c ->
+                while (c.moveToNext()) out.add(cursorRowToMap(c))
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "listSegment notice for ${target.tableName}: ${e.message}")
+        }
+        return out
+    }
+
+    fun createSegmentRecord(segmentId: Int, fields: Map<String, Any?>, requestId: String = "", tableName: String? = null): Long {
+        val effectiveTable = tableName ?: when {
+            segmentId == 9 && (fields.containsKey("amount_ml") || fields.containsKey("amountMl")) -> "wellbeing_hydration"
+            segmentId == 9 && (fields.containsKey("bedtime") || fields.containsKey("waketime")) -> "wellbeing_sleep"
+            segmentId == 2 && (fields.containsKey("project_id") || fields.containsKey("projectId")) -> "project_milestones"
+            else -> null
+        }
+        val target = com.aistudio.dexter.engine.DexterCapabilityMatrix.resolveTarget(segmentId, effectiveTable) ?: return -1L
+        val cv = android.content.ContentValues()
+        for ((k, v) in fields) {
+            val norm = com.aistudio.dexter.engine.DexterCapabilityMatrix.normalizeFieldValue(segmentId, k, v, target.tableName)
+            val col = norm?.first ?: k
+            val value = norm?.second ?: v ?: continue
+            putContentValue(cv, col, value)
+        }
+        // Sync dual-title/name columns present on projects & goals
+        if (target.tableName == "projects") {
+            cv.getAsString("name")?.let { if (!cv.containsKey("title")) cv.put("title", it) }
+        } else if (target.tableName == "goals") {
+            cv.getAsString("title")?.let { if (!cv.containsKey("name")) cv.put("name", it) }
+        }
+        val now = System.currentTimeMillis()
+        when (target.tableName) {
+            "wellbeing_mood", "wellbeing_sleep", "wellbeing_hydration" -> if (!cv.containsKey("logged_at")) cv.put("logged_at", now)
+            "audit" -> if (!cv.containsKey("timestamp")) cv.put("timestamp", now)
+            else -> if (!cv.containsKey("created_at")) cv.put("created_at", now)
+        }
+        return insertWithIdempotencyAndUndo(target.tableName, segmentId, requestId, cv)
+    }
+
+    fun updateSegmentRecord(
+        segmentId: Int,
+        rawTarget: String,
+        updates: Map<String, Any?>,
+        requestId: String = "",
+        tableName: String? = null
+    ): Pair<ResolvedEntityRow?, Int> {
+        val target = com.aistudio.dexter.engine.DexterCapabilityMatrix.resolveTarget(segmentId, tableName, rawTarget) ?: return null to 0
+        val resolved = resolveEntity(segmentId, rawTarget, target.tableName) ?: return null to 0
+
+        val cv = android.content.ContentValues()
+        for ((k, v) in updates) {
+            val norm = com.aistudio.dexter.engine.DexterCapabilityMatrix.normalizeFieldValue(segmentId, k, v, resolved.tableName)
+            val col = norm?.first ?: k
+            val value = norm?.second ?: v ?: continue
+            putContentValue(cv, col, value)
+        }
+        if (resolved.tableName == "projects" && cv.containsKey("name")) cv.put("title", cv.getAsString("name"))
+        if (resolved.tableName == "goals" && cv.containsKey("title")) cv.put("name", cv.getAsString("title"))
+        if (cv.size() == 0) return resolved to 0
+
+        val db = writableDatabase
+        db.beginTransaction()
+        return try {
+            val preImage = readRowById(db, resolved.tableName, resolved.recordId) ?: resolved.rowData
+            recordUndoSnapshot(db, segmentId, resolved.tableName, resolved.recordId, "UPDATE", preImage, requestId)
+            val rows = db.update(resolved.tableName, cv, "id = ?", arrayOf(resolved.recordId.toString()))
+            if (rows > 0 && resolved.tableName == "tasks" && cv.containsKey("status")) {
+                val st = cv.getAsString("status")
+                val occCv = android.content.ContentValues().apply {
+                    put("status", if (st == "PENDING") "SCHEDULED" else st)
+                    if (st == "COMPLETED") put("completed_at", System.currentTimeMillis())
+                }
+                db.update("task_occurrences", occCv, "task_id = ?", arrayOf(resolved.recordId.toString()))
+            }
+            db.setTransactionSuccessful()
+            resolved to rows
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun deleteSegmentRecord(segmentId: Int, rawTarget: String, requestId: String = "", tableName: String? = null): ResolvedEntityRow? {
+        val target = com.aistudio.dexter.engine.DexterCapabilityMatrix.resolveTarget(segmentId, tableName, rawTarget) ?: return null
+        val resolved = resolveEntity(segmentId, rawTarget, target.tableName) ?: return null
+        val db = writableDatabase
+        db.beginTransaction()
+        return try {
+            val preImage = readRowById(db, resolved.tableName, resolved.recordId) ?: resolved.rowData
+            recordUndoSnapshot(db, segmentId, resolved.tableName, resolved.recordId, "DELETE", preImage, requestId)
+            if (resolved.tableName == "tasks") {
+                db.delete("task_occurrences", "task_id = ?", arrayOf(resolved.recordId.toString()))
+            }
+            val rows = db.delete(resolved.tableName, "id = ?", arrayOf(resolved.recordId.toString()))
+            db.setTransactionSuccessful()
+            if (rows > 0) resolved else null
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    private fun putContentValue(cv: android.content.ContentValues, key: String, value: Any) {
+        when (value) {
+            is String -> cv.put(key, value)
+            is Int -> cv.put(key, value)
+            is Long -> cv.put(key, value)
+            is Float -> cv.put(key, value)
+            is Double -> cv.put(key, value)
+            is Boolean -> cv.put(key, if (value) 1 else 0)
+            else -> cv.put(key, value.toString())
         }
     }
 

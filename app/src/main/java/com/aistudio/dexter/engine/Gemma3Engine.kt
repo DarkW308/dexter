@@ -239,14 +239,25 @@ class Gemma3Engine private constructor(private val context: Context) {
             }
         }
 
-        // Offline Fallback when model is missing or failed to generate
-        val fallback = NeedleConversationalEngine.synthesizeResponse(query, repository)
-        val finalAnswer = if (contextData.isNotBlank() && !fallback.spokenAnswer.contains("pending", ignoreCase = true) && !fallback.spokenAnswer.contains("₹")) {
-            "${fallback.spokenAnswer} ($contextData)"
-        } else {
-            fallback.spokenAnswer
+        // Offline Fallback when model is missing or failed to generate (never inject Morning Briefing text!)
+        return@withContext NeedleConversationalEngine.synthesizeResponse(query, repository).spokenAnswer
+    }
+
+    /**
+     * Scoped Schema Fallback: Feeds ONLY the candidate segment schemas from [DexterCapabilityMatrix]
+     * into Gemma 3 270M so it emits a strict JSON CRUD contract instead of guessing fake defaults.
+     */
+    suspend fun extractStructuredCommand(utterance: String): StructuredMatrixCommand? = withContext(Dispatchers.IO) {
+        if (!isInstalled() || !ensureLoaded()) return@withContext null
+        val scopedContext = DexterCapabilityMatrix.buildScopedPromptContext(utterance)
+        val prompt = "$scopedContext\n\nUser Command: \"${utterance.trim()}\"\nJSON Output:"
+        return@withContext try {
+            val raw = runGenerativeInference(prompt, MAX_NEW_TOKENS)
+            DexterCapabilityMatrix.parseStructuredContractJson(raw)
+        } catch (t: Throwable) {
+            Log.w(TAG, "Gemma 3 scoped schema extraction notice: ${t.message}")
+            null
         }
-        return@withContext finalAnswer
     }
 
     private suspend fun runGenerativeInference(userPrompt: String, maxTokens: Int): String = inferenceMutex.withLock {

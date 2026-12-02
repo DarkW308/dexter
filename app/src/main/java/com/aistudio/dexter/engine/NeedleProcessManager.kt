@@ -138,23 +138,13 @@ class NeedleProcessManager(private val context: Context) {
         }
     }
 
-    private fun ensureToolsJsonExists() {
+    fun ensureToolsJsonExists() {
         val file = toolsConfigFile
-        if (file.exists() && file.length() > 100L) return
         file.parentFile?.mkdirs()
-        val toolsJson = """
-            [
-              {"type":"function","function":{"name":"create_task","description":"Create a new task or todo item","parameters":{"type":"object","properties":{"title":{"type":"string"},"priority":{"type":"string"}},"required":["title"]}}},
-              {"type":"function","function":{"name":"log_expense","description":"Log money spent or an expense transaction","parameters":{"type":"object","properties":{"amount":{"type":"number"},"description":{"type":"string"},"category":{"type":"string"}},"required":["amount","description"]}}},
-              {"type":"function","function":{"name":"create_alarm","description":"Create an alarm or timed reminder","parameters":{"type":"object","properties":{"label":{"type":"string"},"alarm_time":{"type":"integer"}},"required":["label"]}}},
-              {"type":"function","function":{"name":"log_journal","description":"Write a personal journal or diary note","parameters":{"type":"object","properties":{"title":{"type":"string"},"content":{"type":"string"}},"required":["content"]}}},
-              {"type":"function","function":{"name":"create_goal","description":"Create a personal target or goal","parameters":{"type":"object","properties":{"title":{"type":"string"}},"required":["title"]}}},
-              {"type":"function","function":{"name":"list_pending_tasks","description":"List pending tasks","parameters":{"type":"object","properties":{}}}},
-              {"type":"function","function":{"name":"summarize_expenses","description":"Summarize recent spending","parameters":{"type":"object","properties":{}}}},
-              {"type":"function","function":{"name":"daily_briefing","description":"Give daily schedule and summary briefing","parameters":{"type":"object","properties":{}}}}
-            ]
-        """.trimIndent()
-        file.writeText(toolsJson)
+        val expectedBytes = DexterCapabilityMatrix.generateNeedleToolsJson().toByteArray(Charsets.UTF_8)
+        if (!file.exists() || file.length() != expectedBytes.size.toLong() || !file.readBytes().contentEquals(expectedBytes)) {
+            file.writeBytes(expectedBytes)
+        }
     }
 
     private fun launchProcess(binary: File) {

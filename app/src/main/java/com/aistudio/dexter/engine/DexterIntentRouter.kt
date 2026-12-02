@@ -183,8 +183,16 @@ object DexterIntentRouter {
     }
 
     fun splitCompoundCommand(text: String): List<String> {
+        val explicitAndBoundary = Pattern.compile(
+            "\\s+and\\s+(?=(?:then\\s+|also\\s+)?(?:remind me|add(?: a)?(?: new)? task|create(?: a)?(?: new)? task|log(?: an?)?|spent|paid|set(?: an?)? alarm|schedule|capture|remember that)\\b)",
+            Pattern.CASE_INSENSITIVE
+        )
+        val explicitParts = explicitAndBoundary.split(text).map { it.trim() }.filter { it.isNotBlank() }
+        if (explicitParts.size >= 2) {
+            return explicitParts
+        }
         val connectors = listOf(
-            " and then ", " and also ", " and ", " then ",
+            " and then ", " and also ", " then ",
             "而且", "然后", "并且", "还要",
             " 和 ", " 而且 ", " и ", " затем ", " aur "
         )
@@ -207,6 +215,11 @@ object DexterIntentRouter {
         }
 
         val lower = text.lowercase().trim()
+
+        // -1. Hands-Free 5-Second Voice Undo (uniform across Router, Harness2, ViewModel & VoiceLab)
+        if (lower == "undo" || lower == "undo that" || lower == "undo last action" || lower == "revert last action") {
+            return ParsedIntent("UNDO_LAST_ACTION")
+        }
 
         // 0. Chained Multi-Command Detection (e.g. "add task review code and spent 35 on coffee")
         val chainedParts = splitCompoundCommand(text)
@@ -253,7 +266,13 @@ object DexterIntentRouter {
             )
         }
 
-        // 2. Interrogative Voice Query Guard (Android STT never includes '?')
+        // 2a. Generic 16-Segment COUNT queries ("how many tasks are pending", "count my goals", etc.)
+        val matrixCount = extractMatrixCount(text, lower)
+        if (matrixCount != null) {
+            return matrixCount
+        }
+
+        // 2b. Interrogative Voice Query Guard (Android STT never includes '?')
         val queryIntent = interrogativeQueryGuard(lower, text)
         if (queryIntent != null) {
             return queryIntent
@@ -272,8 +291,8 @@ object DexterIntentRouter {
         }
 
         // 3b. Explicit Task Creation Precedence:
-        // Commands starting explicitly with "create a task...", "add task..." win over incidental nouns ("book", "reading", "call") in other segments.
-        if (lower.matches(Regex("^(?:create|add|ad|crate|new|make)\\s+(?:a\\s+|an\\s+|new\\s+)?(?:task|to-?do|todo)\\b.*"))) {
+        // Commands starting explicitly with "create a [high priority] task...", "add task..." win over incidental nouns ("book", "reading", "call") in other segments.
+        if (lower.matches(Regex("^(?:create|add|ad|crate|new|make)\\s+(?:a\\s+|an\\s+|new\\s+)?(?:(?:high|urgent|critical|low|normal|important)\\s+(?:priority\\s+)?)?(?:task|to-?do|todo)\\b.*"))) {
             val explicitTask = extractTaskCreation(text)
             if (explicitTask != null) {
                 return ParsedIntent(
@@ -315,16 +334,34 @@ object DexterIntentRouter {
             )
         }
 
+        // 5b. Generic 16-Segment UPDATE / EDIT BEFORE COMPLETE_TASK_TITLE so non-task updates
+        // ("mark goal X completed", "mark alert Y completed") and task status resets ("mark reading book pending") never collide.
+        val matrixUpdate = extractMatrixUpdate(text, lower)
+        if (matrixUpdate != null) {
+            return matrixUpdate
+        }
+
+        val nonTaskTargetGuard = Regex(
+            "\\b(milestone|milestones|project|projects|habit|habits|goal|goals|alert|alerts|attention|intake|capture|alarm|alarms|reminder|reminders|rule|rules|sleep|hydration|mood|note|notes|journal|diary|vault|knowledge|contact|person|pending|open)\\b",
+            RegexOption.IGNORE_CASE
+        )
+
         val completeTitleMatch = Pattern.compile("^(?:mark|finish|complete)\\s+(?:task\\s+)?['\"]?([^'\"]+?)['\"]?(?:\\s+(?:done|complete|as\\s+done|completed))?$", Pattern.CASE_INSENSITIVE).matcher(text.trim())
         if (completeTitleMatch.find()) {
             val title = completeTitleMatch.group(1)?.trim() ?: ""
-            if (title.isNotEmpty() && !title.equals("all", ignoreCase = true) && !title.contains("milestone", ignoreCase = true) && !title.contains("project", ignoreCase = true) && !title.contains("habit", ignoreCase = true) && !title.equals("this", ignoreCase = true) && !title.equals("this task", ignoreCase = true)) {
+            if (title.isNotEmpty() && !title.equals("all", ignoreCase = true) && !nonTaskTargetGuard.containsMatchIn(lower) && !title.equals("this", ignoreCase = true) && !title.equals("this task", ignoreCase = true)) {
                 return ParsedIntent(
                     intent = "COMPLETE_TASK_TITLE",
                     parameters = mapOf("title" to title),
                     requiresConfirmation = false
                 )
             }
+        }
+
+        // 5c. Non-Task 16-Segment DELETE ("delete goal ...", "delete alarm ...", "remove habit ...")
+        val matrixDelete = extractMatrixDelete(text, lower)
+        if (matrixDelete != null) {
+            return matrixDelete
         }
 
         // 6. Cancel Task
@@ -611,6 +648,17 @@ object DexterIntentRouter {
             )
         }
 
+        val attentionCreateMatch = extractAttentionCreate(text)
+        if (attentionCreateMatch != null) {
+            return ParsedIntent(
+                intent = "CREATE_ATTENTION",
+                parameters = mapOf(
+                    "title" to attentionCreateMatch.first,
+                    "urgency" to attentionCreateMatch.second
+                )
+            )
+        }
+
         // 11l. Segment 15: Safety & System Rules
         val ruleMatch = extractSystemRule(text)
         if (ruleMatch != null) {
@@ -647,6 +695,30 @@ object DexterIntentRouter {
             return ParsedIntent(
                 intent = "CONVERSATIONAL_REASONING",
                 parameters = mapOf("query" to text)
+            )
+        }
+
+        // 13.7 Explicit Missing Required Slot Guards (NEVER fall back to Morning Briefing on incomplete commands!)
+        if (lower.matches(Regex("^(?:set|create|add|make|put)\\s+(?:an?\\s+)?(?:alarm|reminder|timer)(?:\\s+(?:for|to|called|named).*)?$")) ||
+            lower == "remind me" || lower == "remind me to"
+        ) {
+            return ParsedIntent(
+                intent = "MISSING_SLOT",
+                isNegationOrClarification = true,
+                confirmationPrompt = "Couldn't set alarm — what time should it ring?"
+            )
+        }
+        val hasNumericAmount = Regex("\\d").containsMatchIn(text)
+        if (!hasNumericAmount && (
+                lower.matches(Regex("^(?:log|add|record)\\s+(?:an?\\s+)?(?:expense|transaction|spending).*")) ||
+                lower.matches(Regex("^(?:spent|paid|cost)(?:\\s+(?:on|for))?\\b.*")) ||
+                lower.matches(Regex("^(?:i\\s+)?(?:spent|paid|bought)\\s+.+$"))
+            )
+        ) {
+            return ParsedIntent(
+                intent = "MISSING_SLOT",
+                isNegationOrClarification = true,
+                confirmationPrompt = "Couldn't log expense — how much did you spend?"
             )
         }
 
@@ -1230,6 +1302,34 @@ object DexterIntentRouter {
             return ParsedIntent("LIST_ALARMS")
         }
 
+        // 3b. Intake Hub queries (must run BEFORE generic "notes?" in Journal!)
+        if (cleanLower.contains("intake") || cleanLower.contains("raw capture") || cleanLower.contains("unprocessed")) {
+            return ParsedIntent("LIST_INTAKE")
+        }
+
+        // 3c. Explicit Knowledge Vault queries (must run BEFORE generic "notes?" in Journal!)
+        val explicitVaultSearch = Pattern.compile("^(?:what did i note about|search vault for|search memory for|search notes for|find notes about|find my note about|find note about)\\s+(.+)$", Pattern.CASE_INSENSITIVE).matcher(text.trim())
+        if (explicitVaultSearch.find()) {
+            val q = explicitVaultSearch.group(1)?.trim()?.removeSuffix("?") ?: ""
+            if (q.isNotBlank()) {
+                return ParsedIntent("QUERY_KNOWLEDGE", parameters = mapOf("query" to q))
+            }
+        }
+        if (cleanLower.contains("knowledge vault") || cleanLower == "show vault" || cleanLower == "list vault") {
+            return ParsedIntent("QUERY_KNOWLEDGE", parameters = mapOf("query" to ""))
+        }
+
+        // 3d. Health & Wellbeing queries (must run BEFORE generic "log" in Journal!)
+        if (cleanLower.contains("water") || cleanLower.contains("hydration")) {
+            return ParsedIntent("GET_HYDRATION")
+        }
+        if (cleanLower.contains("sleep") && (cleanLower.contains("how") || cleanLower.contains("show") || cleanLower.contains("list") || cleanLower.contains("history") || cleanLower.contains("log"))) {
+            return ParsedIntent("LIST_SLEEP")
+        }
+        if (cleanLower.contains("mood") && (cleanLower.contains("how") || cleanLower.contains("show") || cleanLower.contains("list") || cleanLower.contains("history") || cleanLower.contains("log"))) {
+            return ParsedIntent("LIST_MOODS")
+        }
+
         // 4. Journal / Diary queries: "show notes", "what did i journal", "read notes"
         if (cleanLower.contains(Regex("\\b(notes?|journal|diary|log)\\b")) && !cleanLower.contains("audit") && !cleanLower.contains("activity log")) {
             return ParsedIntent("LIST_JOURNAL")
@@ -1265,17 +1365,6 @@ object DexterIntentRouter {
             return ParsedIntent("LIST_PEOPLE")
         }
 
-        // 9. Health & Wellbeing queries
-        if (cleanLower.contains("water") || cleanLower.contains("hydration")) {
-            return ParsedIntent("GET_HYDRATION")
-        }
-        if (cleanLower.contains("sleep") && (cleanLower.contains("how") || cleanLower.contains("show") || cleanLower.contains("list") || cleanLower.contains("history"))) {
-            return ParsedIntent("LIST_SLEEP")
-        }
-        if (cleanLower.contains("mood") && (cleanLower.contains("how") || cleanLower.contains("show") || cleanLower.contains("list") || cleanLower.contains("history"))) {
-            return ParsedIntent("LIST_MOODS")
-        }
-
         // 10. Habit queries
         if (cleanLower.contains(Regex("\\b(habits?|streaks?)\\b"))) {
             return ParsedIntent("LIST_HABITS")
@@ -1286,21 +1375,13 @@ object DexterIntentRouter {
             return ParsedIntent("DAILY_BRIEFING")
         }
 
-        // 11b. Knowledge Vault queries
-        val vaultSearchMatch = Pattern.compile("^(?:what did i note about|search vault for|search memory for|search notes for|find notes about|find my note about|find note about|what is my|where is my)\\s+(.+)$", Pattern.CASE_INSENSITIVE).matcher(text.trim())
-        if (vaultSearchMatch.find()) {
-            val q = vaultSearchMatch.group(1)?.trim()?.removeSuffix("?") ?: ""
+        // 11b. Generic "what is my / where is my" Knowledge Vault lookup (after schedule/briefing/domain queries)
+        val genericVaultSearch = Pattern.compile("^(?:what is my|where is my)\\s+(.+)$", Pattern.CASE_INSENSITIVE).matcher(text.trim())
+        if (genericVaultSearch.find()) {
+            val q = genericVaultSearch.group(1)?.trim()?.removeSuffix("?") ?: ""
             if (q.isNotBlank()) {
                 return ParsedIntent("QUERY_KNOWLEDGE", parameters = mapOf("query" to q))
             }
-        }
-        if (cleanLower.contains("knowledge vault") || cleanLower == "show vault" || cleanLower == "list vault") {
-            return ParsedIntent("QUERY_KNOWLEDGE", parameters = mapOf("query" to ""))
-        }
-
-        // 12. Intake Hub queries
-        if (cleanLower.contains("intake") || cleanLower.contains("raw capture") || cleanLower.contains("unprocessed")) {
-            return ParsedIntent("LIST_INTAKE")
         }
 
         // 13. Attention & Alerts queries
@@ -1659,7 +1740,7 @@ object DexterIntentRouter {
         else if (lower.contains("low priority")) priority = Priority.LOW
 
         val patterns = listOf(
-            "^(?:create|add|ad|crate|new|make)\\s+(?:a\\s+|an\\s+|new\\s+)?task(?:\\s+(?:about|for|to|on|regarding|called|named|titled|:))?\\s+(.+?)(?:\\s+to my tasks)?$",
+            "^(?:create|add|ad|crate|new|make)\\s+(?:a\\s+|an\\s+|new\\s+)?(?:(?:high|urgent|critical|low|normal|important)\\s+(?:priority\\s+)?)?(?:task|to-?do|todo)(?:\\s+(?:about|for|to|on|regarding|called|named|titled|:))?\\s+(.+?)(?:\\s+to my tasks)?$",
             "^(?:task:?|add)\\s+(.+?)(?:\\s+to my tasks)?$",
             "^(?:remind me to|i need to|i have to|todo:?)\\s+(.+)$",
             // Chinese patterns
@@ -1850,6 +1931,27 @@ object DexterIntentRouter {
         return null
     }
 
+    fun extractAttentionCreate(text: String): Pair<String, String>? {
+        val trimmed = text.trim()
+        val p = Pattern.compile(
+            "^(?:add|create|log|raise|flag)\\s+(?:an?\\s+|new\\s+)?(?:(critical|urgent|high|important|normal|low|info)\\s+)?(?:attention\\s+|priority\\s+)?(?:alert|attention(?:\\s+event)?|notification)(?:\\s+(?:about|for|regarding|titled|:))?\\s+(.+)$",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(trimmed)
+        if (p.find()) {
+            val rawUrgency = p.group(1)?.lowercase()?.trim()
+            val title = p.group(2)?.trim()?.replaceFirstChar { it.uppercase() } ?: return null
+            if (title.isBlank()) return null
+            val urgency = when (rawUrgency) {
+                "critical" -> "Critical"
+                "urgent", "high", "important" -> "High"
+                "low", "info" -> "Info"
+                else -> "Normal"
+            }
+            return title to urgency
+        }
+        return null
+    }
+
     fun extractSystemRule(text: String): RuleMatch? {
         val trimmed = text.trim()
         val p = Pattern.compile("^(?:add|create)\\s+rule\\s+(.+)$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
@@ -1858,5 +1960,143 @@ object DexterIntentRouter {
             return RuleMatch(ruleText = rule)
         }
         return null
+    }
+
+    // -------------------------------------------------------------
+    // Uniform 16-Segment Matrix Parsers (COUNT / UPDATE / DELETE)
+    // -------------------------------------------------------------
+
+    private fun extractMatrixCount(text: String, lower: String): ParsedIntent? {
+        val countRegex = Pattern.compile("^(?:how many|count(?: all| the| my)?|total(?: number of)?|number of)\\s+(.+)$", Pattern.CASE_INSENSITIVE)
+        val m = countRegex.matcher(text.trim())
+        if (!m.find()) return null
+        val rest = m.group(1)?.trim() ?: return null
+        val target = DexterCapabilityMatrix.resolveTargetFromText(rest)
+            ?: DexterCapabilityMatrix.resolveTarget(
+                DexterCapabilityMatrix.findCandidateSegments(rest, maxCount = 1).firstOrNull()?.segmentId ?: return null,
+                null,
+                rest
+            ) ?: return null
+        val restLower = rest.lowercase()
+        val filter = when {
+            restLower.contains("pending") || restLower.contains("open") || restLower.contains("active") || restLower.contains("unprocessed") -> "PENDING"
+            restLower.contains("completed") || restLower.contains("done") || restLower.contains("finished") || restLower.contains("processed") -> "COMPLETED"
+            else -> "ALL"
+        }
+        val params = mutableMapOf<String, Any?>(
+            "segment" to target.segment.segmentId,
+            "filter_status" to filter
+        )
+        target.subTable?.let { params["table"] = it.tableName }
+        return ParsedIntent(intent = "MATRIX_COUNT", parameters = params)
+    }
+
+    private fun extractMatrixUpdate(text: String, lower: String): ParsedIntent? {
+        // 1. Update priority/status/enforcement/enabled: e.g. "make reading book high priority", "mark goal marathon completed"
+        val attrPattern = Pattern.compile(
+            "^(?:make|set|change|update|edit|mark)\\s+(?:the\\s+|my\\s+)?(.+?)\\s+(?:priority\\s+(?:to|as)\\s+|status\\s+(?:to|as)\\s+|to\\s+|as\\s+)?(critical|asap|high\\s+priority|urgent\\s+priority|urgent|high|normal\\s+priority|normal|medium|low\\s+priority|low|someday|completed|complete|done|pending|enabled|disabled|strict|warn)$",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(text.trim())
+        if (attrPattern.find()) {
+            val rawTarget = attrPattern.group(1)?.trim() ?: ""
+            val rawVal = attrPattern.group(2)?.lowercase()?.trim() ?: ""
+            if (rawTarget.isBlank() || rawTarget.equals("all", true) || rawTarget.contains("all pending tasks") || rawTarget.contains("all tasks")) {
+                return null
+            }
+            // Leave "mark <task> done/complete/completed" on Segment 1 when user didn't specify a non-task segment unless status is pending/priority
+            val target = resolveMatrixTargetOrDefaultTask(lower)
+            val seg = target.segment
+            val cleanVal = rawVal.removeSuffix(" priority").trim()
+            val fieldKey = when {
+                seg.segmentId == 13 && cleanVal in setOf("critical", "high", "urgent", "normal") -> "urgency"
+                seg.segmentId == 15 && cleanVal in setOf("strict", "warn") -> "enforcement_level"
+                cleanVal in setOf("critical", "asap", "urgent", "high", "normal", "medium", "low", "someday") && target.priorityColumn != null -> target.priorityColumn
+                cleanVal in setOf("enabled", "disabled") && target.statusColumn != null -> target.statusColumn
+                else -> target.statusColumn ?: target.priorityColumn ?: "status"
+            }
+            val normalized = DexterCapabilityMatrix.normalizeFieldValue(seg.segmentId, fieldKey, cleanVal, target.tableName)
+            val fields = if (normalized != null) mapOf(normalized.first to normalized.second) else mapOf(fieldKey to cleanVal.uppercase())
+            val params = mutableMapOf<String, Any?>(
+                "segment" to seg.segmentId,
+                "target_query" to rawTarget,
+                "fields" to fields
+            )
+            target.subTable?.let { params["table"] = it.tableName }
+            return ParsedIntent(intent = "MATRIX_UPDATE", parameters = params)
+        }
+
+        // 2. Rename / edit display field: "rename task X to Y", "rename note chapter two to chapter three"
+        val renamePattern = Pattern.compile(
+            "^(?:rename|change\\s+(?:title|name|label)\\s+of|edit\\s+(?:title|name|label)\\s+of)\\s+(?:the\\s+|my\\s+)?(?:task|goal|project|milestone|habit|alarm|reminder|note|contact|schedule\\s+block|expense)?\\s*(.+?)\\s+to\\s+(.+)$",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(text.trim())
+        if (renamePattern.find()) {
+            val targetName = renamePattern.group(1)?.trim() ?: ""
+            val newName = renamePattern.group(2)?.trim() ?: ""
+            if (targetName.isNotBlank() && newName.isNotBlank()) {
+                val target = resolveMatrixTargetOrDefaultTask(lower)
+                val params = mutableMapOf<String, Any?>(
+                    "segment" to target.segment.segmentId,
+                    "target_query" to targetName,
+                    "fields" to mapOf(target.displayColumn to newName.replaceFirstChar { it.uppercase() })
+                )
+                target.subTable?.let { params["table"] = it.tableName }
+                return ParsedIntent(intent = "MATRIX_UPDATE", parameters = params)
+            }
+        }
+
+        // 3. Disable/enable specific alarm/habit/rule by name
+        val togglePattern = Pattern.compile(
+            "^(enable|disable|turn on|turn off)\\s+(?:the\\s+|my\\s+)?(?:alarm|reminder|habit|rule)\\s+(.+)$",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(text.trim())
+        if (togglePattern.find()) {
+            val verb = togglePattern.group(1)?.lowercase()?.trim() ?: ""
+            val targetName = togglePattern.group(2)?.trim() ?: ""
+            if (targetName.isNotBlank() && !targetName.equals("all", true)) {
+                val target = resolveMatrixTargetOrDefaultTask(lower)
+                val statusCol = target.statusColumn ?: "is_enabled"
+                val enabledVal = if (verb == "enable" || verb == "turn on") 1 else 0
+                val params = mutableMapOf<String, Any?>(
+                    "segment" to target.segment.segmentId,
+                    "target_query" to targetName,
+                    "fields" to mapOf(statusCol to enabledVal)
+                )
+                target.subTable?.let { params["table"] = it.tableName }
+                return ParsedIntent(intent = "MATRIX_UPDATE", parameters = params)
+            }
+        }
+        return null
+    }
+
+    private fun extractMatrixDelete(text: String, lower: String): ParsedIntent? {
+        val delMatch = Pattern.compile("^(?:delete|remove|cancel)\\s+(?:the\\s+|my\\s+)?(.+)$", Pattern.CASE_INSENSITIVE).matcher(text.trim())
+        if (!delMatch.find()) return null
+        val remainder = delMatch.group(1)?.trim() ?: return null
+        val resolved = DexterCapabilityMatrix.resolveTargetFromText(lower) ?: return null
+        // Primary Segment 1 tasks continue through CANCEL_TASK_TITLE
+        if (resolved.segment.segmentId == 1 && resolved.subTable == null) return null
+
+        val isBulk = lower.contains(" all ")
+        if (resolved.segment.segmentId == 6 && isBulk) return null // Existing CANCEL_ALARMS bulk flow handles this
+        if (SegmentOp.DELETE !in resolved.segment.supportedOps) return null
+
+        val params = mutableMapOf<String, Any?>(
+            "segment" to resolved.segment.segmentId,
+            "target_query" to remainder,
+            "is_bulk" to isBulk
+        )
+        resolved.subTable?.let { params["table"] = it.tableName }
+        return ParsedIntent(
+            intent = "MATRIX_DELETE",
+            parameters = params,
+            requiresConfirmation = isBulk,
+            confirmationPrompt = if (isBulk) "Delete all matching records in ${resolved.segment.segmentTitle}? Confirm?" else null
+        )
+    }
+
+    private fun resolveMatrixTargetOrDefaultTask(lower: String): ResolvedMatrixTarget {
+        return DexterCapabilityMatrix.resolveTargetFromText(lower)
+            ?: DexterCapabilityMatrix.resolveTarget(1)!!
     }
 }

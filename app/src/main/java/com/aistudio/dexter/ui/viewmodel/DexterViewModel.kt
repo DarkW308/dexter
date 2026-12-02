@@ -146,8 +146,10 @@ class DexterViewModel(application: Application) : AndroidViewModel(application) 
                 return@launch
             }
 
-            // 4. Safe Clarification Fallback (Never swallow ambiguous inputs as tasks)
+            // 4. Safe Clarification & Missing-Slot Fallback (Never swallow ambiguous inputs as tasks)
             if (parsed.isNegationOrClarification && parsed.intent == "NEGATION_SAFETY") {
+                executeIntent(parsed)
+            } else if (parsed.isNegationOrClarification && parsed.intent == "MISSING_SLOT") {
                 executeIntent(parsed)
             } else {
                 speechManager.setVisualState(OrbVisualState.IDLE)

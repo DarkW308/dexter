@@ -27,31 +27,94 @@ object DexterContractValidator {
 
     const val DEFAULT_CONFIDENCE_THRESHOLD = 0.30
 
-    // All 18 tools mapped from dexter_tools.json (both snake_case and UPPER_SNAKE_CASE)
+    // All Dexter tools across all 16 database segments + Matrix CRUD (both snake_case and UPPER_SNAKE_CASE)
     val TOOL_NAME_TO_INTENT: Map<String, String> = mapOf(
+        // Segment 1: Tasks
         "create_task" to "CREATE_TASK",
         "list_pending_tasks" to "LIST_PENDING_TASKS",
         "search_tasks" to "SEARCH_TASKS",
         "complete_task" to "COMPLETE_TASK",
+        "complete_task_title" to "COMPLETE_TASK_TITLE",
         "user_report_task_completion" to "USER_REPORT_TASK_COMPLETION",
         "cancel_task" to "CANCEL_TASK",
+        "cancel_task_title" to "CANCEL_TASK_TITLE",
         "complete_all_tasks" to "COMPLETE_ALL_TASKS",
         "list_completed_tasks" to "LIST_COMPLETED_TASKS",
+        // Segment 2: Projects & Milestones
+        "create_project" to "CREATE_PROJECT",
+        "list_projects" to "LIST_PROJECTS",
+        "create_milestone" to "CREATE_MILESTONE",
+        "complete_milestone" to "COMPLETE_MILESTONE",
+        "update_project_deadline" to "UPDATE_PROJECT_DEADLINE",
+        "get_project_status" to "GET_PROJECT_STATUS",
+        // Segment 3: Goals
+        "create_goal" to "CREATE_GOAL",
+        "list_goals" to "LIST_GOALS",
+        // Segment 4: Finance
         "log_expense" to "LOG_EXPENSE",
         "log_transaction" to "LOG_TRANSACTION",
         "summarize_expenses" to "SUMMARIZE_EXPENSES",
+        // Segment 5: Journal
         "log_journal" to "LOG_JOURNAL",
         "list_journal" to "LIST_JOURNAL",
-        "list_alarms" to "LIST_ALARMS",
-        "cancel_alarms" to "CANCEL_ALARMS",
-        "daily_briefing" to "DAILY_BRIEFING",
+        // Segment 6: Alarms
         "create_alarm" to "CREATE_ALARM",
         "set_alarm" to "CREATE_ALARM",
         "create_reminder" to "CREATE_ALARM",
-        "create_goal" to "CREATE_GOAL",
-        "list_goals" to "LIST_GOALS",
-        "create_project" to "CREATE_PROJECT",
-        "list_projects" to "LIST_PROJECTS"
+        "list_alarms" to "LIST_ALARMS",
+        "cancel_alarms" to "CANCEL_ALARMS",
+        "alarm_snooze" to "ALARM_SNOOZE",
+        "alarm_dismiss" to "ALARM_DISMISS",
+        "alarm_i_am_awake" to "ALARM_I_AM_AWAKE",
+        // Segment 7: Schedule
+        "create_schedule_block" to "CREATE_SCHEDULE_BLOCK",
+        "list_schedule" to "LIST_SCHEDULE",
+        // Segment 8: People
+        "create_person" to "CREATE_PERSON",
+        "log_interaction" to "LOG_INTERACTION",
+        "list_people" to "LIST_PEOPLE",
+        // Segment 9: Health
+        "log_hydration" to "LOG_HYDRATION",
+        "get_hydration" to "GET_HYDRATION",
+        "log_sleep" to "LOG_SLEEP",
+        "list_sleep" to "LIST_SLEEP",
+        "log_mood" to "LOG_MOOD",
+        "list_moods" to "LIST_MOODS",
+        // Segment 10: Habits
+        "create_habit" to "CREATE_HABIT",
+        "complete_habit" to "COMPLETE_HABIT",
+        "list_habits" to "LIST_HABITS",
+        // Segment 11: Knowledge Vault
+        "save_knowledge" to "SAVE_KNOWLEDGE",
+        "query_knowledge" to "QUERY_KNOWLEDGE",
+        // Segment 12: Raw Intake
+        "capture_intake" to "CAPTURE_INTAKE",
+        "list_intake" to "LIST_INTAKE",
+        // Segment 13: Attention Feed
+        "create_attention" to "CREATE_ATTENTION",
+        "list_attention" to "LIST_ATTENTION",
+        "acknowledge_attention" to "ACKNOWLEDGE_ATTENTION",
+        // Segment 14: Briefings
+        "daily_briefing" to "DAILY_BRIEFING",
+        "evening_summary" to "EVENING_SUMMARY",
+        // Segment 15: Safety Rules
+        "create_rule" to "CREATE_RULE",
+        "list_rules" to "LIST_RULES",
+        // Segment 16: Audit
+        "list_audit" to "LIST_AUDIT",
+        // Uniform 16-Segment Matrix CRUD & Orchestration
+        "matrix_create" to "MATRIX_CREATE",
+        "matrix_count" to "MATRIX_COUNT",
+        "matrix_list" to "MATRIX_LIST",
+        "matrix_update" to "MATRIX_UPDATE",
+        "matrix_delete" to "MATRIX_DELETE",
+        "undo_last_action" to "UNDO_LAST_ACTION",
+        "undo" to "UNDO_LAST_ACTION",
+        "decompose_plan_async" to "DECOMPOSE_PLAN_ASYNC",
+        "conversational_reasoning" to "CONVERSATIONAL_REASONING",
+        "synthesize_reply" to "SYNTHESIZE_REPLY",
+        "general" to "GENERAL",
+        "negation_safety" to "NEGATION_SAFETY"
     )
 
     val ALLOWED_INTENTS: Set<String> = TOOL_NAME_TO_INTENT.values.toSet()
@@ -159,11 +222,43 @@ object DexterContractValidator {
         )
     }
 
+    /**
+     * Single canonical adapter mapping router/model parameter aliases
+     * (e.g. taskId, amountRupees, amountMinor, alarmTime) to canonical contract keys.
+     */
+    fun normalizeActionParameters(rawParams: Map<String, Any?>): MutableMap<String, Any?> {
+        val out = mutableMapOf<String, Any?>()
+        rawParams.forEach { (k, v) ->
+            when (k) {
+                "taskId" -> if (!out.containsKey("task_id")) out["task_id"] = v
+                "amountRupees" -> out["amount"] = v
+                "amountMinor" -> {
+                    out["amountMinor"] = v
+                    if (!out.containsKey("amount") && !rawParams.containsKey("amount") && !rawParams.containsKey("amountRupees")) {
+                        val minorNum = when (v) {
+                            is Number -> v.toDouble()
+                            is String -> v.toDoubleOrNull()
+                            else -> null
+                        }
+                        if (minorNum != null) out["amount"] = minorNum / 100.0
+                    }
+                }
+                "alarmTime", "time_millis" -> {
+                    out[k] = v
+                    if (!out.containsKey("alarm_time")) out["alarm_time"] = v
+                }
+                else -> out[k] = v
+            }
+        }
+        return out
+    }
+
     private fun sanitizeParameters(
         intent: String,
-        params: Map<String, Any?>
+        rawParams: Map<String, Any?>
     ): Map<String, Any?> {
-        val sanitized = mutableMapOf<String, Any?>()
+        val params = normalizeActionParameters(rawParams)
+        val sanitized = params.toMutableMap()
 
         when (intent) {
             "CREATE_TASK" -> {
@@ -175,11 +270,19 @@ object DexterContractValidator {
                 val title = requireText(params, "title", maxLen = 500)
                 sanitized["title"] = title
 
-                val priorityStr = (params["priority"] as? String)?.trim()?.uppercase() ?: "NORMAL"
-                val priority = try {
-                    Priority.valueOf(priorityStr)
-                } catch (e: Exception) {
-                    throw ContractValidationError("Invalid task priority: $priorityStr")
+                val rawPriority = params["priority"]
+                val priority = when (rawPriority) {
+                    is Priority -> rawPriority
+                    is String -> {
+                        val s = rawPriority.trim().uppercase().ifBlank { "NORMAL" }
+                        try {
+                            Priority.valueOf(s)
+                        } catch (_: Exception) {
+                            throw ContractValidationError("Invalid task priority: $s")
+                        }
+                    }
+                    null -> Priority.NORMAL
+                    else -> throw ContractValidationError("Invalid task priority: $rawPriority")
                 }
                 sanitized["priority"] = priority
 
@@ -202,22 +305,25 @@ object DexterContractValidator {
 
             "LOG_EXPENSE", "LOG_TRANSACTION" -> {
                 val amountRaw = params["amount"] ?: params["amountRupees"] ?: (params["amountMinor"] as? Number)?.let { it.toDouble() / 100.0 }
-                    ?: throw ContractValidationError("Parameter 'amount' is required for $intent.")
+                    ?: throw ContractValidationError("Expense amount must be greater than zero.")
                 val amountDouble = when (amountRaw) {
                     is Number -> amountRaw.toDouble()
                     is String -> amountRaw.toDoubleOrNull()
                         ?: throw ContractValidationError("Invalid financial amount: $amountRaw")
                     else -> throw ContractValidationError("Parameter 'amount' must be numeric.")
                 }
-                if (amountDouble <= 0) {
-                    throw ContractValidationError("Transaction amount must be positive and greater than zero.")
+                if (amountDouble <= 0.0) {
+                    throw ContractValidationError("Expense amount must be greater than zero.")
+                }
+                if (amountDouble > 1_000_000.0) {
+                    throw ContractValidationError("Expense amount exceeds single transaction safety threshold (₹1,000,000).")
                 }
                 sanitized["amount"] = amountDouble
                 sanitized["amountMinor"] = params["amountMinor"] ?: (amountDouble * 100).toLong()
                 sanitized["description"] = requireText(params, "description", maxLen = 500)
-                sanitized["category"] = (params["category"] as? String)?.trim() ?: "General"
+                sanitized["category"] = (params["category"] as? String)?.trim()?.ifBlank { null } ?: "General"
                 sanitized["type"] = (params["type"] as? String)?.trim()?.uppercase() ?: if (intent == "LOG_EXPENSE") "DEBIT" else "CREDIT"
-                sanitized["payment_mode"] = (params["payment_mode"] as? String)?.trim() ?: "UPI"
+                sanitized["payment_mode"] = (params["payment_mode"] as? String)?.trim()?.ifBlank { null } ?: "UPI"
             }
 
             "LOG_JOURNAL" -> {
@@ -231,7 +337,11 @@ object DexterContractValidator {
                 if (params.containsKey("id") || params.containsKey("goal_id")) {
                     throw ContractValidationError("Model hallucination detected: AI cannot invent goal IDs.")
                 }
-                sanitized["title"] = requireText(params, "title", maxLen = 500)
+                val title = (params["title"] as? String)?.trim()?.ifBlank { null }
+                    ?: (params["name"] as? String)?.trim()?.ifBlank { null }
+                    ?: throw ContractValidationError("Parameter 'title' is required.")
+                sanitized["title"] = title
+                sanitized["name"] = title
             }
 
             "CREATE_PROJECT" -> {
@@ -241,32 +351,80 @@ object DexterContractValidator {
                 sanitized["name"] = requireText(params, "name", maxLen = 500)
             }
 
+            "CREATE_ATTENTION" -> {
+                sanitized["title"] = requireText(params, "title", maxLen = 500)
+                sanitized["urgency"] = (params["urgency"] as? String)?.trim()?.ifBlank { null } ?: "Normal"
+            }
+
             "CREATE_ALARM" -> {
                 if (params.containsKey("id") || params.containsKey("alarm_id")) {
                     throw ContractValidationError("Model hallucination detected: AI cannot invent alarm IDs.")
                 }
-                sanitized["label"] = (params["label"] as? String)?.trim() ?: "Reminder"
-                val rawTime = params["alarmTime"] ?: params["alarm_time"]
-                sanitized["alarm_time"] = when (rawTime) {
+                val rawTime = params["alarmTime"] ?: params["alarm_time"] ?: params["time_millis"]
+                val parsedTime = when (rawTime) {
                     is Number -> rawTime.toLong()
-                    is String -> rawTime.toLongOrNull() ?: (System.currentTimeMillis() + 60000L)
-                    else -> System.currentTimeMillis() + 60000L
+                    is String -> rawTime.toLongOrNull()
+                    else -> null
+                } ?: throw ContractValidationError("Couldn't set alarm — what time should it ring?")
+                if (parsedTime <= 0L) {
+                    throw ContractValidationError("Couldn't set alarm — what time should it ring?")
                 }
+                sanitized["alarm_time"] = parsedTime
+                sanitized["alarmTime"] = parsedTime
+                sanitized["label"] = (params["label"] as? String)?.trim()?.ifBlank { null } ?: "Reminder"
                 sanitized["repeat_days"] = (params["repeat_days"] as? String)?.trim() ?: ""
             }
 
-            // Zero-parameter safe queries & bulk operations
-            "LIST_PENDING_TASKS",
-            "LIST_COMPLETED_TASKS",
-            "COMPLETE_ALL_TASKS",
-            "SUMMARIZE_EXPENSES",
-            "LIST_JOURNAL",
-            "LIST_ALARMS",
-            "CANCEL_ALARMS",
-            "DAILY_BRIEFING",
-            "LIST_GOALS",
-            "LIST_PROJECTS" -> {
-                // No required parameters
+            "MATRIX_CREATE", "MATRIX_COUNT", "MATRIX_LIST", "MATRIX_UPDATE", "MATRIX_DELETE" -> {
+                val rawSeg = params["segment"] ?: params["segment_id"]
+                val segId = (rawSeg as? Number)?.toInt() ?: rawSeg?.toString()?.toIntOrNull()
+                    ?: throw ContractValidationError("Parameter 'segment' (1..16) is required for $intent.")
+                val explicitTable = (params["table"] as? String)?.trim()?.ifBlank { null }
+                val target = DexterCapabilityMatrix.resolveTarget(segId, explicitTable)
+                    ?: throw ContractValidationError("Unknown segment #$segId for $intent.")
+                val seg = target.segment
+                sanitized["segment"] = segId
+                target.subTable?.let { sanitized["table"] = it.tableName }
+
+                val requiredOp = when (intent) {
+                    "MATRIX_CREATE" -> SegmentOp.CREATE
+                    "MATRIX_COUNT" -> SegmentOp.COUNT
+                    "MATRIX_LIST" -> SegmentOp.LIST
+                    "MATRIX_UPDATE" -> SegmentOp.UPDATE
+                    else -> SegmentOp.DELETE
+                }
+                if (!seg.supportedOps.contains(requiredOp)) {
+                    throw ContractValidationError("Segment '${seg.segmentTitle}' does not support ${requiredOp.name}.")
+                }
+
+                params["filter_status"]?.let { sanitized["filter_status"] = it.toString().trim() }
+                val targetQuery = (params["target_query"] as? String)?.trim()
+                if ((intent == "MATRIX_UPDATE" || intent == "MATRIX_DELETE") && targetQuery.isNullOrBlank()) {
+                    throw ContractValidationError("Please specify which record in ${seg.segmentTitle} you want to ${requiredOp.name.lowercase()}.")
+                }
+                if (!targetQuery.isNullOrBlank()) {
+                    sanitized["target_query"] = targetQuery
+                }
+                @Suppress("UNCHECKED_CAST")
+                val fields = (params["fields"] as? Map<String, Any?>) ?: emptyMap()
+                if (intent == "MATRIX_UPDATE" && fields.isEmpty()) {
+                    throw ContractValidationError("Please specify what field or value to update in ${seg.segmentTitle}.")
+                }
+                if (intent == "MATRIX_CREATE") {
+                    for (fs in target.fieldSchemas.filter { it.requiredOnCreate }) {
+                        val present = fields.entries.any { (k, v) ->
+                            v != null && v.toString().isNotBlank() &&
+                                (k.equals(fs.columnName, true) || fs.paramAliases.any { it.equals(k, true) })
+                        }
+                        if (!present) {
+                            throw ContractValidationError("Missing required field '${fs.columnName}' for ${seg.segmentTitle}.")
+                        }
+                    }
+                }
+                sanitized["fields"] = fields
+                if (params["is_bulk"] == true || targetQuery.equals("ALL", ignoreCase = true)) {
+                    sanitized["is_bulk"] = true
+                }
             }
         }
 

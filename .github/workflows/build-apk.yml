@@ -98,12 +98,10 @@ jobs:
           body: |
             ### Dexter Fully Offline On-Device AI Build ${{ github.run_number }}
             - **Direct Download**: Download `app-debug.apk` directly below (signed with persistent debug keystore for seamless in-place updates).
-            - **Natural Voice Routing & Zero-Dummy Discipline**: Converts spoken numbers (`"fifty"` → `50`), fixes explicit command precedence (`"create a task about reading book"`), propagates destructive confirmation dialogs, and rejects fabricated placeholder slots.
-            - **3-Model On-Device Inference Stack**:
-              - **Laya (ModernBERT INT8 ONNX)**: Upgraded `onnxruntime-android` to `1.20.0` (16 KB aligned, opset 18+ support) with validated 5-tensor routing.
-              - **Gemma 3 270M (`gemma3_270m_q4.gguf`)**: Real GGUF token streaming via `llama.cpp` JNI (`smollm`, `MAX_NEW_TOKENS = 96`, hardware thread scaling, `45s`/`180s` idle unload).
-              - **Needle 3 (121M Cactus `.cact`)**: Fixed CLI flags (`--model`, `--tools`, `--port`, `--serve`), `POST /reset` probe, real `function_calls` parser, and Tier 2.5 integration.
-            - **Built-in Diagnostics**: One-tap **`🐞 Flag`** trace copy in Voice dialog + **"Run 3-Model Health Check"** panel inside VoiceLab (`114/114` JVM unit tests passing).
+            - **Unified 16-Segment Architecture & Full CRUD**: Single source of truth (`DexterCapabilityMatrix`) across all 16 tables + sub-tables (`project_milestones`, `wellbeing_sleep`, `wellbeing_hydration`), fuzzy entity matching, Attention Feed voice creation, and `undo_log` 5-second rollback across both matrix and legacy repository mutations.
+            - **Hardened Harness² & Intent Routing**: Precedence-safe NLU routing, explicit compound command splitting, canonical `DexterContractValidator` parameter coercion, voice `"undo"` support, and Tier 1 `MISSING_SLOT` guards (never falling back to silent Morning Briefing).
+            - **Model & Storage Verification**: `ModelDownloadManager` validates `>10 KB` for `tokenizer.json` and `>1 MB` for `.gguf`/`.onnx`/`.cact` weights, prevents duplicate downloads with a mutex, and keeps Needle `tools.json` byte-synced with `DexterCapabilityMatrix`.
+            - **Verification**: `134 / 134` JVM unit tests passing (`DexterCapabilityMatrixTest` + `DexterArchitectureDiagnosticTest` + regression suites).
           files: app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

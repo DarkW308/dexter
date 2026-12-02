@@ -56,6 +56,7 @@ class MainActivity : AppCompatActivity() {
     private val fabAudioIntensity = MutableStateFlow(0f)
 
     private var activeVoiceDialog: VoiceInteractionDialog? = null
+    private var activeModelDialog: ModelManagerDialog? = null
 
     private val systemSpeechLauncher = registerForActivityResult(
         ActivityResultContracts.StartActivityForResult()
@@ -156,6 +157,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        com.aistudio.dexter.engine.ModelDownloadManager.getInstance(this).verifyAllModelsOnDisk()
+        activeModelDialog?.refresh()
         if (::binding.isInitialized) {
             loadDashboardData()
             updateServiceStatus()
@@ -251,6 +254,33 @@ class MainActivity : AppCompatActivity() {
             val harnessEngine = com.aistudio.dexter.engine.Harness2Engine.getInstance(this@MainActivity, repository, actionExecutor)
             val harnessResult = withContext(Dispatchers.IO) {
                 harnessEngine.executeHarness(clean)
+            }
+
+            if (harnessResult.requiresUserConfirmation && harnessResult.pendingActionContract != null) {
+                val prompt = harnessResult.confirmationPrompt ?: "Proceed with this action? Confirm?"
+                setVisualState(OrbVisualState.SPEAKING)
+                binding.responseText.text = prompt
+                speechManager.speak(prompt)
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("Confirm Action")
+                    .setMessage(prompt)
+                    .setPositiveButton("Confirm") { _, _ ->
+                        lifecycleScope.launch {
+                            val res = withContext(Dispatchers.IO) {
+                                actionExecutor.executeContract(harnessResult.pendingActionContract.copy(confirmed = true))
+                            }
+                            if (res.success) DexterRepository.notifyDataChanged()
+                            binding.responseText.text = res.message
+                            speechManager.speak(res.message)
+                            loadDashboardData()
+                        }
+                    }
+                    .setNegativeButton("Cancel") { _, _ ->
+                        binding.responseText.text = "Action cancelled."
+                        speechManager.speak("Cancelled.")
+                    }
+                    .show()
+                return@launch
             }
 
             // Speaking State
@@ -446,9 +476,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupStatusChip() {
         binding.statusChip.setOnClickListener {
-            ModelManagerDialog(this) {
+            val dlg = ModelManagerDialog(this) {
                 updateServiceStatus()
-            }.show()
+            }
+            activeModelDialog = dlg
+            dlg.show()
         }
     }
 
@@ -554,7 +586,11 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Dexter Settings & Tools")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> ModelManagerDialog(this) { updateServiceStatus() }.show()
+                    0 -> {
+                        val dlg = ModelManagerDialog(this) { updateServiceStatus() }
+                        activeModelDialog = dlg
+                        dlg.show()
+                    }
                     1 -> startActivity(Intent(this, com.aistudio.dexter.ui.activity.VoiceLabActivity::class.java))
                     2 -> showGoalsProjectsDialog()
                     3 -> showAlarmsDialog()

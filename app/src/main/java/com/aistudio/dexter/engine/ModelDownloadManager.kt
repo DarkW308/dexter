@@ -45,6 +45,27 @@ class ModelDownloadManager private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "ModelDownloadManager"
+        const val MIN_VALID_MODEL_BYTES = 1024L * 1024L
+        const val MIN_VALID_TOKENIZER_BYTES = 10L * 1024L
+
+        fun isValidDiskModelFile(file: File, minBytes: Long = MIN_VALID_MODEL_BYTES): Boolean {
+            val effectiveMinBytes = if (minBytes == MIN_VALID_MODEL_BYTES && file.name.equals("tokenizer.json", ignoreCase = true)) {
+                MIN_VALID_TOKENIZER_BYTES
+            } else {
+                minBytes
+            }
+            return file.exists() && file.isFile && file.length() > effectiveMinBytes
+        }
+
+        fun tryAcquireDownloadSlot(inFlightSet: MutableSet<String>, modelId: String): Boolean {
+            synchronized(inFlightSet) {
+                if (inFlightSet.isNotEmpty() || inFlightSet.contains(modelId)) {
+                    return false
+                }
+                inFlightSet.add(modelId)
+                return true
+            }
+        }
 
         @Volatile
         private var INSTANCE: ModelDownloadManager? = null
@@ -68,6 +89,7 @@ class ModelDownloadManager private constructor(private val context: Context) {
     val downloadState: StateFlow<ModelDownloadState> = _downloadState.asStateFlow()
 
     private var currentDownloadJob: Job? = null
+    private val inFlightDownloads: MutableSet<String> = mutableSetOf()
 
     val gemmaTargetFile: File
         get() = File(context.filesDir, "models/gemma3_270m_q4.gguf")
@@ -75,21 +97,52 @@ class ModelDownloadManager private constructor(private val context: Context) {
     val layaTargetFile: File
         get() = File(context.filesDir, "models/laya_int8.onnx")
 
+    val tokenizerTargetFile: File
+        get() = File(context.filesDir, "models/tokenizer.json")
+
     val needleTargetFile: File
         get() = File(context.filesDir, "needle/needle3.cact")
+
+    fun isDownloadInProgress(modelId: String? = null): Boolean {
+        synchronized(inFlightDownloads) {
+            return if (modelId == null) inFlightDownloads.isNotEmpty() else inFlightDownloads.contains(modelId)
+        }
+    }
+
+    /**
+     * Verifies all on-disk model artifacts (including unpacking bundled tokenizer.json if needed)
+     * and returns fresh status by path (>10 KB for tokenizer.json, >1 MB for binary weights).
+     */
+    fun verifyAllModelsOnDisk(): List<ModelInfo> {
+        val tokFile = tokenizerTargetFile
+        if (!isValidDiskModelFile(tokFile, MIN_VALID_TOKENIZER_BYTES)) {
+            try {
+                tokFile.parentFile?.mkdirs()
+                context.assets.open("models/tokenizer.json").use { input ->
+                    FileOutputStream(tokFile).use { output -> input.copyTo(output) }
+                }
+            } catch (_: Exception) {
+                // Handled gracefully if absent
+            }
+        }
+        return getPresetModels()
+    }
 
     fun getPresetModels(): List<ModelInfo> {
         val gemmaFile = gemmaTargetFile
         val layaFile = layaTargetFile
+        val tokenizerFile = tokenizerTargetFile
         val needleFile = needleTargetFile
 
-        // Verification checks: File must exceed 1MB to avoid 75-byte text stubs
-        val gemmaInstalled = gemmaFile.exists() && gemmaFile.length() > 1024 * 1024
-        val layaInstalled = layaFile.exists() && layaFile.length() > 1024 * 1024
-        val needleInstalled = needleFile.exists() && needleFile.length() > 1024 * 1024
+        // Verification checks: >1 MB for binary weights, >10 KB for tokenizer.json
+        val gemmaInstalled = isValidDiskModelFile(gemmaFile, MIN_VALID_MODEL_BYTES)
+        val layaInstalled = isValidDiskModelFile(layaFile, MIN_VALID_MODEL_BYTES)
+        val tokenizerInstalled = isValidDiskModelFile(tokenizerFile, MIN_VALID_TOKENIZER_BYTES)
+        val needleInstalled = isValidDiskModelFile(needleFile, MIN_VALID_MODEL_BYTES)
 
         val gemmaSize = if (gemmaInstalled) gemmaFile.length() else 0L
         val layaSize = if (layaInstalled) layaFile.length() else 0L
+        val tokenizerSize = if (tokenizerInstalled) tokenizerFile.length() else 0L
         val needleSize = if (needleInstalled) needleFile.length() else 0L
 
         return listOf(
@@ -101,8 +154,8 @@ class ModelDownloadManager private constructor(private val context: Context) {
                 format = "GGUF INT4",
                 targetFile = gemmaFile,
                 estimatedSizeMb = 241.0,
-                role = "Conversational Natural Language & Proactive Dialogue",
-                compatibilityNote = "Generative brain · 4-thread ARM NEON on Helio P60 · ~250 MB RAM",
+                role = "Conversational Natural Language & Scoped Schema Extractor",
+                compatibilityNote = "Generative brain · SmolLM llama.cpp JNI · ~250 MB RAM",
                 isInstalled = gemmaInstalled,
                 installedSizeBytes = gemmaSize
             ),
@@ -115,20 +168,33 @@ class ModelDownloadManager private constructor(private val context: Context) {
                 targetFile = layaFile,
                 estimatedSizeMb = 554.0,
                 role = "Fast Decision & Slot-Filling Classifier (ONNX Runtime)",
-                compatibilityNote = "Sub-30ms intent parsing · 2-thread ARM NEON · Zero-copy mmap",
+                compatibilityNote = "Sub-30ms intent parsing · ORT 1.20.0 · Zero-copy mmap",
                 isInstalled = layaInstalled,
                 installedSizeBytes = layaSize
             ),
             ModelInfo(
+                id = "tokenizer",
+                name = "Laya Shared Tokenizer (tokenizer.json)",
+                repoId = "techtheist/laya-onnx",
+                downloadUrl = "https://huggingface.co/techtheist/laya-onnx/resolve/main/en/tokenizer.json",
+                format = "HF JSON",
+                targetFile = tokenizerFile,
+                estimatedSizeMb = 3.7,
+                role = "WordPiece / BPE Vocabulary for Laya & Needle 3",
+                compatibilityNote = "Bundled locally & verified on disk (> 10 KB)",
+                isInstalled = tokenizerInstalled,
+                installedSizeBytes = tokenizerSize
+            ),
+            ModelInfo(
                 id = "needle3",
-                name = "Needle 3 (121M LSAN)",
+                name = "Needle 3 (121M Cactus)",
                 repoId = "Cactus-Compute/needle3",
                 downloadUrl = "https://huggingface.co/Cactus-Compute/needle3/resolve/main/needle3.cact",
                 format = "Cactus LSAN",
                 targetFile = needleFile,
                 estimatedSizeMb = 33.8,
-                role = "Multi-Step Deep Project Planning & Decomposition",
-                compatibilityNote = "Asynchronous planner · Shuts down when idle · ~35 MB RAM",
+                role = "Tool-Calling & Multi-Step Planning",
+                compatibilityNote = "Native AArch64 CLI/HTTP worker + deterministic fallback",
                 isInstalled = needleInstalled,
                 installedSizeBytes = needleSize
             )
@@ -189,8 +255,16 @@ class ModelDownloadManager private constructor(private val context: Context) {
             listOf(primaryUrl)
         }
 
-        currentDownloadJob?.cancel()
+        if (!tryAcquireDownloadSlot(inFlightDownloads, modelId)) {
+            val active = synchronized(inFlightDownloads) { inFlightDownloads.joinToString(", ") }
+            val err = "Download already in progress ($active). Wait for it to finish before starting another."
+            Log.w(TAG, err)
+            onResult?.invoke(false, err)
+            return
+        }
+
         currentDownloadJob = scope.launch {
+            try {
             _downloadState.value = ModelDownloadState.Progress(modelId, 0, 0, 0)
             targetFile.parentFile?.mkdirs()
             val tempFile = File(targetFile.parentFile, "${targetFile.name}.tmp")
@@ -294,21 +368,32 @@ class ModelDownloadManager private constructor(private val context: Context) {
                     onResult?.invoke(false, errorMsg)
                 }
             }
+            } finally {
+                synchronized(inFlightDownloads) {
+                    inFlightDownloads.remove(modelId)
+                }
+            }
         }
     }
 
     fun cancelDownload() {
         currentDownloadJob?.cancel()
         currentDownloadJob = null
+        synchronized(inFlightDownloads) {
+            inFlightDownloads.clear()
+        }
         _downloadState.value = ModelDownloadState.Idle
     }
 
     fun deleteModel(modelId: String): Boolean {
+        if (isDownloadInProgress(modelId)) return false
         val model = getPresetModels().find { it.id == modelId } ?: return false
         if (model.targetFile.exists()) {
             val deleted = model.targetFile.delete()
             if (modelId == "laya") {
                 LayaEngine.getInstance(context).reload()
+            } else if (modelId == "gemma3_270m") {
+                Gemma3Engine.getInstance(context).unloadSession()
             }
             return deleted
         }

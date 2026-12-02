@@ -56,11 +56,10 @@ class AlarmRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper)
     }
 
     fun cancelAlarms(actorType: String = "USER"): Int {
-        val db = writableDb
         val values = ContentValues().apply {
             put("is_enabled", 0)
         }
-        return db.update("alarms", values, "is_enabled = 1", null)
+        return dbHelper.updateWhereWithUndo("alarms", 6, values, "is_enabled = 1", null)
     }
 
     fun listAlarms(limit: Int = 50): List<AlarmItem> {

@@ -133,18 +133,17 @@ class TaskRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper),
         completionSource: String,
         actorType: String
     ): Boolean {
-        val db = writableDb
         val values = ContentValues().apply {
             put("status", "COMPLETED")
             put("completion_source", completionSource)
         }
-        val rows = db.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
+        val rows = dbHelper.updateWhereWithUndo("tasks", 1, values, "id = ?", arrayOf(taskId.toString()))
         if (rows > 0) {
             val occValues = ContentValues().apply {
                 put("status", "COMPLETED")
                 put("completed_at", System.currentTimeMillis())
             }
-            db.update("task_occurrences", occValues, "task_id = ?", arrayOf(taskId.toString()))
+            writableDb.update("task_occurrences", occValues, "task_id = ?", arrayOf(taskId.toString()))
             DexterRepository.notifyDataChanged()
         }
         return rows > 0
@@ -155,28 +154,26 @@ class TaskRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper),
     }
 
     fun cancelTask(taskId: Long, actorType: String = "USER"): Boolean {
-        val db = writableDb
         val values = ContentValues().apply {
             put("status", "CANCELLED")
         }
-        val rows = db.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
+        val rows = dbHelper.updateWhereWithUndo("tasks", 1, values, "id = ?", arrayOf(taskId.toString()))
         if (rows > 0) {
             val occValues = ContentValues().apply {
                 put("status", "CANCELLED")
             }
-            db.update("task_occurrences", occValues, "task_id = ?", arrayOf(taskId.toString()))
+            writableDb.update("task_occurrences", occValues, "task_id = ?", arrayOf(taskId.toString()))
             DexterRepository.notifyDataChanged()
         }
         return rows > 0
     }
 
     fun completeAllTasks(actorType: String = "USER"): Int {
-        val db = writableDb
         val values = ContentValues().apply {
             put("status", "COMPLETED")
             put("completion_source", "DEXTER_RECORDED")
         }
-        val count = db.update("tasks", values, "status = 'PENDING'", null)
+        val count = dbHelper.updateWhereWithUndo("tasks", 1, values, "status = 'PENDING'", null)
         if (count > 0) {
             DexterRepository.notifyDataChanged()
         }
@@ -184,18 +181,17 @@ class TaskRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper),
     }
 
     override fun markTaskPending(taskId: Long): Boolean {
-        val db = writableDb
         val values = ContentValues().apply {
             put("status", "PENDING")
             putNull("completion_source")
         }
-        val rows = db.update("tasks", values, "id = ?", arrayOf(taskId.toString()))
+        val rows = dbHelper.updateWhereWithUndo("tasks", 1, values, "id = ?", arrayOf(taskId.toString()))
         if (rows > 0) {
             val occValues = ContentValues().apply {
                 put("status", "SCHEDULED")
                 putNull("completed_at")
             }
-            db.update("task_occurrences", occValues, "task_id = ?", arrayOf(taskId.toString()))
+            writableDb.update("task_occurrences", occValues, "task_id = ?", arrayOf(taskId.toString()))
             DexterRepository.notifyDataChanged()
         }
         return rows > 0
@@ -212,12 +208,22 @@ class TaskRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper),
 
     override fun deleteTask(taskId: Long): Boolean {
         val db = writableDb
-        db.delete("task_occurrences", "task_id = ?", arrayOf(taskId.toString()))
-        val rows = db.delete("tasks", "id = ?", arrayOf(taskId.toString()))
-        if (rows > 0) {
-            DexterRepository.notifyDataChanged()
+        db.beginTransaction()
+        return try {
+            val preImage = dbHelper.readRowById(db, "tasks", taskId)
+            if (preImage != null) {
+                dbHelper.recordUndoSnapshot(db, 1, "tasks", taskId, "DELETE", preImage)
+            }
+            db.delete("task_occurrences", "task_id = ?", arrayOf(taskId.toString()))
+            val rows = db.delete("tasks", "id = ?", arrayOf(taskId.toString()))
+            db.setTransactionSuccessful()
+            if (rows > 0) {
+                DexterRepository.notifyDataChanged()
+            }
+            rows > 0
+        } finally {
+            db.endTransaction()
         }
-        return rows > 0
     }
 
     override fun searchTasks(query: String, limit: Int): List<TaskItem> {

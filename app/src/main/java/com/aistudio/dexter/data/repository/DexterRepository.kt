@@ -112,8 +112,7 @@ class DexterRepository(val context: Context) {
     }
 
     fun deleteTransaction(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val rows = db.delete("finance_transactions", "id = ?", arrayOf(id.toString()))
+        val rows = dbHelper.deleteWhereWithUndo("finance_transactions", 4, "id = ?", arrayOf(id.toString()))
         if (rows > 0) notifyDataChanged()
         return rows > 0
     }
@@ -171,8 +170,7 @@ class DexterRepository(val context: Context) {
     }
 
     fun deleteJournal(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val rows = db.delete("journal_entries", "id = ?", arrayOf(id.toString()))
+        val rows = dbHelper.deleteWhereWithUndo("journal_entries", 5, "id = ?", arrayOf(id.toString()))
         if (rows > 0) notifyDataChanged()
         return rows > 0
     }
@@ -264,29 +262,27 @@ class DexterRepository(val context: Context) {
     }
 
     fun updateProjectStatus(projectId: Long, newStatus: String): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("status", newStatus.trim())
         }
-        val res = db.update("projects", values, "id = ?", arrayOf(projectId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("projects", 2, values, "id = ?", arrayOf(projectId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun updateProjectDeadline(projectId: Long, newDeadline: String): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("deadline", newDeadline.trim())
         }
-        val res = db.update("projects", values, "id = ?", arrayOf(projectId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("projects", 2, values, "id = ?", arrayOf(projectId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun deleteProject(projectId: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("projects", "id = ?", arrayOf(projectId.toString())) > 0
-        db.delete("project_milestones", "project_id = ?", arrayOf(projectId.toString()))
+        val batchKey = "undo_batch_proj_${System.nanoTime()}"
+        dbHelper.deleteWhereWithUndo("project_milestones", 2, "project_id = ?", arrayOf(projectId.toString()), batchKey)
+        val res = dbHelper.deleteWhereWithUndo("projects", 2, "id = ?", arrayOf(projectId.toString()), batchKey) > 0
         if (res) notifyDataChanged()
         return res
     }
@@ -316,19 +312,17 @@ class DexterRepository(val context: Context) {
     }
 
     fun toggleMilestone(milestoneId: Long, isCompleted: Boolean, projectId: Long): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("is_completed", if (isCompleted) 1 else 0)
         }
-        val res = db.update("project_milestones", values, "id = ?", arrayOf(milestoneId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("project_milestones", 2, values, "id = ?", arrayOf(milestoneId.toString())) > 0
         updateProjectMilestoneStats(projectId)
         if (res) notifyDataChanged()
         return res
     }
 
     fun deleteMilestone(milestoneId: Long, projectId: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("project_milestones", "id = ?", arrayOf(milestoneId.toString())) > 0
+        val res = dbHelper.deleteWhereWithUndo("project_milestones", 2, "id = ?", arrayOf(milestoneId.toString())) > 0
         updateProjectMilestoneStats(projectId)
         if (res) notifyDataChanged()
         return res
@@ -419,34 +413,31 @@ class DexterRepository(val context: Context) {
     }
 
     fun updateGoalProgress(goalId: Long, currentAmount: Double, targetAmount: Double): Boolean {
-        val db = dbHelper.writableDatabase
         val prog = if (targetAmount > 0) ((currentAmount / targetAmount) * 100).toInt().coerceIn(0, 100) else 0
         val values = ContentValues().apply {
             put("current_amount", currentAmount)
             put("progress_percent", prog)
             if (prog >= 100) put("status", "COMPLETED")
         }
-        val res = db.update("goals", values, "id = ?", arrayOf(goalId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("goals", 3, values, "id = ?", arrayOf(goalId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun updateGoalStatus(goalId: Long, status: String): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("status", status.trim())
         }
-        val res = db.update("goals", values, "id = ?", arrayOf(goalId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("goals", 3, values, "id = ?", arrayOf(goalId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun updateGoalTargetDate(goalId: Long, targetDate: String): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("target_date", targetDate.trim())
         }
-        val res = db.update("goals", values, "id = ?", arrayOf(goalId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("goals", 3, values, "id = ?", arrayOf(goalId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
@@ -467,8 +458,7 @@ class DexterRepository(val context: Context) {
     }
 
     fun deleteGoal(goalId: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("goals", "id = ?", arrayOf(goalId.toString())) > 0
+        val res = dbHelper.deleteWhereWithUndo("goals", 3, "id = ?", arrayOf(goalId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
@@ -510,43 +500,39 @@ class DexterRepository(val context: Context) {
     }
 
     fun toggleAlarm(alarmId: Long, isEnabled: Boolean): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("is_enabled", if (isEnabled) 1 else 0)
         }
-        val res = db.update("alarms", values, "id = ?", arrayOf(alarmId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("alarms", 6, values, "id = ?", arrayOf(alarmId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun deleteAlarm(alarmId: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("alarms", "id = ?", arrayOf(alarmId.toString())) > 0
+        val res = dbHelper.deleteWhereWithUndo("alarms", 6, "id = ?", arrayOf(alarmId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun updateAlarm(alarmId: Long, alarmTime: Long, label: String, repeatDays: String, vibrate: Boolean): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("alarm_time", alarmTime)
             put("label", label.trim().ifEmpty { "Alarm" })
             put("repeat_days", repeatDays)
             put("vibrate", if (vibrate) 1 else 0)
         }
-        val res = db.update("alarms", values, "id = ?", arrayOf(alarmId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("alarms", 6, values, "id = ?", arrayOf(alarmId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun snoozeAlarm(alarmId: Long, snoozeMinutes: Int = 5): Long {
-        val db = dbHelper.writableDatabase
         val newTime = System.currentTimeMillis() + (snoozeMinutes * 60 * 1000L)
         val values = ContentValues().apply {
             put("alarm_time", newTime)
             put("is_enabled", 1)
         }
-        val affected = db.update("alarms", values, "id = ?", arrayOf(alarmId.toString()))
+        val affected = dbHelper.updateWhereWithUndo("alarms", 6, values, "id = ?", arrayOf(alarmId.toString()))
         val finalId = if (affected > 0) {
             alarmId
         } else {
@@ -557,11 +543,10 @@ class DexterRepository(val context: Context) {
     }
 
     fun dismissRecentAlarm(): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("is_enabled", 0)
         }
-        val affected = db.update("alarms", values, "is_enabled = 1", null)
+        val affected = dbHelper.updateWhereWithUndo("alarms", 6, values, "is_enabled = 1", null)
         if (affected > 0) notifyDataChanged()
         return affected > 0
     }
@@ -604,14 +589,12 @@ class DexterRepository(val context: Context) {
     }
 
     fun deleteScheduleBlock(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("schedule_blocks", "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.deleteWhereWithUndo("schedule_blocks", 7, "id = ?", arrayOf(id.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun updateScheduleBlock(id: Long, title: String, startTime: String, endTime: String, category: String, colorHex: String, location: String = ""): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("title", title.trim())
             put("start_time", startTime.trim())
@@ -620,7 +603,7 @@ class DexterRepository(val context: Context) {
             put("color_hex", colorHex)
             put("location", location.trim())
         }
-        val res = db.update("schedule_blocks", values, "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("schedule_blocks", 7, values, "id = ?", arrayOf(id.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
@@ -668,7 +651,6 @@ class DexterRepository(val context: Context) {
     }
 
     fun updatePerson(id: Long, name: String, relationType: String, phone: String, email: String, birthday: String, notes: String, backstory: String): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("name", name.trim())
             put("relation_type", relationType.trim())
@@ -678,15 +660,15 @@ class DexterRepository(val context: Context) {
             put("notes", notes.trim())
             put("backstory", backstory.trim())
         }
-        val res = db.update("relationship_people", values, "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("relationship_people", 8, values, "id = ?", arrayOf(id.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun deletePerson(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("relationship_people", "id = ?", arrayOf(id.toString())) > 0
-        db.delete("relationship_interactions", "person_id = ?", arrayOf(id.toString()))
+        val batchKey = "undo_batch_person_${System.nanoTime()}"
+        dbHelper.deleteWhereWithUndo("relationship_interactions", 8, "person_id = ?", arrayOf(id.toString()), batchKey)
+        val res = dbHelper.deleteWhereWithUndo("relationship_people", 8, "id = ?", arrayOf(id.toString()), batchKey) > 0
         if (res) notifyDataChanged()
         return res
     }
@@ -757,14 +739,13 @@ class DexterRepository(val context: Context) {
         val db = dbHelper.writableDatabase
         val cursor = db.rawQuery("SELECT id FROM wellbeing_hydration ORDER BY id DESC LIMIT 1", null)
         val lastId = cursor.use { if (it.moveToFirst()) it.getLong(0) else null } ?: return false
-        val rows = db.delete("wellbeing_hydration", "id = ?", arrayOf(lastId.toString()))
+        val rows = dbHelper.deleteWhereWithUndo("wellbeing_hydration", 9, "id = ?", arrayOf(lastId.toString()))
         notifyDataChanged()
         return rows > 0
     }
 
     fun resetHydrationToday(): Boolean {
-        val db = dbHelper.writableDatabase
-        val rows = db.delete("wellbeing_hydration", null, null)
+        val rows = dbHelper.deleteWhereWithUndo("wellbeing_hydration", 9, null, null)
         notifyDataChanged()
         return rows > 0
     }
@@ -806,8 +787,7 @@ class DexterRepository(val context: Context) {
     }
 
     fun deleteSleepLog(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val rows = db.delete("wellbeing_sleep", "id = ?", arrayOf(id.toString()))
+        val rows = dbHelper.deleteWhereWithUndo("wellbeing_sleep", 9, "id = ?", arrayOf(id.toString()))
         notifyDataChanged()
         return rows > 0
     }
@@ -844,8 +824,7 @@ class DexterRepository(val context: Context) {
     }
 
     fun deleteMoodLog(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val rows = db.delete("wellbeing_mood", "id = ?", arrayOf(id.toString()))
+        val rows = dbHelper.deleteWhereWithUndo("wellbeing_mood", 9, "id = ?", arrayOf(id.toString()))
         notifyDataChanged()
         return rows > 0
     }
@@ -917,25 +896,23 @@ class DexterRepository(val context: Context) {
             put("streak_count", newStreak)
             put("last_completed_at", System.currentTimeMillis())
         }
-        val res = db.update("wellbeing_habits", values, "id = ?", arrayOf(habitId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("wellbeing_habits", 10, values, "id = ?", arrayOf(habitId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun resetQuitHabitStreak(habitId: Long): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("streak_count", 0)
             put("is_done_today", 0)
         }
-        val res = db.update("wellbeing_habits", values, "id = ?", arrayOf(habitId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("wellbeing_habits", 10, values, "id = ?", arrayOf(habitId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun deleteHabit(habitId: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("wellbeing_habits", "id = ?", arrayOf(habitId.toString())) > 0
+        val res = dbHelper.deleteWhereWithUndo("wellbeing_habits", 10, "id = ?", arrayOf(habitId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
@@ -1124,7 +1101,6 @@ class DexterRepository(val context: Context) {
         isCoreMemory: Boolean,
         tags: String
     ): Boolean {
-        val db = dbHelper.writableDatabase
         val excerptText = if (content.length > 150) content.take(150) + "..." else content
         val values = ContentValues().apply {
             put("title", title.trim())
@@ -1135,7 +1111,7 @@ class DexterRepository(val context: Context) {
             put("tags", tags.trim())
             put("chunk_count", 1.coerceAtLeast(content.length / 200))
         }
-        val res = db.update("knowledge_documents", values, "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("knowledge_documents", 11, values, "id = ?", arrayOf(id.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
@@ -1153,14 +1129,13 @@ class DexterRepository(val context: Context) {
         val values = ContentValues().apply {
             put("is_core_memory", newStatus)
         }
-        val res = db.update("knowledge_documents", values, "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("knowledge_documents", 11, values, "id = ?", arrayOf(id.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun deleteDocument(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("knowledge_documents", "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.deleteWhereWithUndo("knowledge_documents", 11, "id = ?", arrayOf(id.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
@@ -1377,16 +1352,14 @@ class DexterRepository(val context: Context) {
     }
 
     fun markCaptureProcessed(captureId: Long): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply { put("status", "PROCESSED") }
-        val res = db.update("capture_events", values, "id = ?", arrayOf(captureId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("capture_events", 12, values, "id = ?", arrayOf(captureId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun deleteCapture(captureId: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("capture_events", "id = ?", arrayOf(captureId.toString())) > 0
+        val res = dbHelper.deleteWhereWithUndo("capture_events", 12, "id = ?", arrayOf(captureId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
@@ -1549,9 +1522,8 @@ class DexterRepository(val context: Context) {
     }
 
     fun acknowledgeAttention(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply { put("is_acknowledged", 1) }
-        val res = db.update("attention_events", values, "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("attention_events", 13, values, "id = ?", arrayOf(id.toString())) > 0
         if (res) {
             logAudit("ATTENTION_ACKNOWLEDGED", "Resolved attention alert #$id")
             notifyDataChanged()
@@ -1560,10 +1532,9 @@ class DexterRepository(val context: Context) {
     }
 
     fun snoozeAttention(id: Long, durationMinutes: Long = 60L): Boolean {
-        val db = dbHelper.writableDatabase
         val snoozeUntil = System.currentTimeMillis() + (durationMinutes * 60_000L)
         val values = ContentValues().apply { put("snoozed_until", snoozeUntil) }
-        val res = db.update("attention_events", values, "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("attention_events", 13, values, "id = ?", arrayOf(id.toString())) > 0
         if (res) {
             logAudit("ATTENTION_SNOOZED", "Snoozed alert #$id for ${durationMinutes}m")
             notifyDataChanged()
@@ -1572,9 +1543,8 @@ class DexterRepository(val context: Context) {
     }
 
     fun unsnoozeAttention(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply { put("snoozed_until", 0L) }
-        val res = db.update("attention_events", values, "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("attention_events", 13, values, "id = ?", arrayOf(id.toString())) > 0
         if (res) {
             logAudit("ATTENTION_UNSNOOZED", "Woke up alert #$id from snooze")
             notifyDataChanged()
@@ -1583,8 +1553,7 @@ class DexterRepository(val context: Context) {
     }
 
     fun deleteAttention(id: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("attention_events", "id = ?", arrayOf(id.toString())) > 0
+        val res = dbHelper.deleteWhereWithUndo("attention_events", 13, "id = ?", arrayOf(id.toString())) > 0
         if (res) {
             logAudit("ATTENTION_DISCARDED", "Discarded attention alert #$id")
             notifyDataChanged()
@@ -1878,18 +1847,16 @@ class DexterRepository(val context: Context) {
     }
 
     fun toggleRule(ruleId: Long, isEnabled: Boolean): Boolean {
-        val db = dbHelper.writableDatabase
         val values = ContentValues().apply {
             put("is_enabled", if (isEnabled) 1 else 0)
         }
-        val res = db.update("system_rules", values, "id = ?", arrayOf(ruleId.toString())) > 0
+        val res = dbHelper.updateWhereWithUndo("system_rules", 15, values, "id = ?", arrayOf(ruleId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
 
     fun deleteRule(ruleId: Long): Boolean {
-        val db = dbHelper.writableDatabase
-        val res = db.delete("system_rules", "id = ?", arrayOf(ruleId.toString())) > 0
+        val res = dbHelper.deleteWhereWithUndo("system_rules", 15, "id = ?", arrayOf(ruleId.toString())) > 0
         if (res) notifyDataChanged()
         return res
     }
