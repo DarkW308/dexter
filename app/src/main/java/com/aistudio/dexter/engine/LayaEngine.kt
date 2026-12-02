@@ -58,6 +58,9 @@ class LayaEngine private constructor(private val context: Context?) {
     private val isModelLoaded = AtomicBoolean(false)
     @Volatile
     private var lastInitError: String? = null
+    @Volatile
+    var lastDiagnosticNote: String = ""
+        private set
     private var idleJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.Default + SupervisorJob())
 
@@ -147,17 +150,31 @@ class LayaEngine private constructor(private val context: Context?) {
 
         // 2. If ONNX Session is resident, evaluate via 5-input Laya neural decision head
         //    (strictly gated so un-finetuned logits cannot overwrite intents or run with missing slots)
+        var onnxSkipReason: String? = null
         if (isModelLoaded.get() && session != null) {
             try {
                 val onnxResult = runOnnxInference(text, lower)
-                if (onnxResult != null) return onnxResult
+                if (onnxResult != null) {
+                    lastDiagnosticNote = "PASS ONNX (${onnxResult.intent} conf=${String.format(java.util.Locale.US, "%.2f", onnxResult.confidence)})"
+                    return onnxResult
+                }
+                onnxSkipReason = "ONNX rejected/low-conf"
             } catch (e: Exception) {
+                onnxSkipReason = "ONNX err: ${e.message}"
                 Log.w(TAG, "ONNX inference error, switching to calibrated rule evaluator", e)
             }
+        } else {
+            onnxSkipReason = lastInitError ?: "weights missing"
         }
 
         // 3. Calibrated Slot-Filling Heuristic (ModernBERT calibrated proxy)
-        return runCalibratedSlotFilling(text, lower)
+        val fallbackRes = runCalibratedSlotFilling(text, lower)
+        lastDiagnosticNote = if (fallbackRes.intent == "UNKNOWN" || fallbackRes.confidence < 0.50f) {
+            "SKIP/MISS ($onnxSkipReason; rule=${fallbackRes.intent})"
+        } else {
+            "PASS RULES (${fallbackRes.intent})"
+        }
+        return fallbackRes
     }
 
     /**

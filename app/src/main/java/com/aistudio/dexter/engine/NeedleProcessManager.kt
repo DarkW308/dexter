@@ -25,6 +25,7 @@ class NeedleProcessManager(private val context: Context) {
         private const val TAG = "NeedleProcessManager"
         private const val BINARY_ASSET_PATH = "needle/needle3"
         private const val BINARY_FILENAME = "needle3"
+        const val NATIVE_LIB_FILENAME = "libneedle3.so"
         const val NEEDLE_PORT = 8081
         const val RESET_ENDPOINT = "http://127.0.0.1:$NEEDLE_PORT/reset"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
@@ -92,36 +93,61 @@ class NeedleProcessManager(private val context: Context) {
         }
     }
 
+    val resolvedBinaryPath: String?
+        get() = prepareBinary()?.absolutePath
+
     fun prepareBinary(): File? {
-        val destination = File(context.filesDir, BINARY_FILENAME)
-        return try {
-            val assetManager = context.assets
-            val list = assetManager.list("needle") ?: emptyArray()
-            if (!list.contains(BINARY_FILENAME) && !destination.exists()) {
-                return null
-            }
-
-            if (!destination.exists()) {
-                assetManager.open(BINARY_ASSET_PATH).use { input ->
-                    FileOutputStream(destination).use { output ->
-                        input.copyTo(output)
-                    }
-                }
-            }
-
+        try {
             val needleDir = File(context.filesDir, "needle")
             if (!needleDir.exists()) needleDir.mkdirs()
             val cactDestination = cactModelFile
-            if (!cactDestination.exists() && list.contains("needle3.cact")) {
-                assetManager.open("needle/needle3.cact").use { input ->
-                    FileOutputStream(cactDestination).use { output ->
-                        input.copyTo(output)
+            if (!cactDestination.exists()) {
+                val list = try { context.assets.list("needle") ?: emptyArray() } catch (_: Throwable) { emptyArray() }
+                if (list.contains("needle3.cact")) {
+                    context.assets.open("needle/needle3.cact").use { input ->
+                        FileOutputStream(cactDestination).use { output ->
+                            input.copyTo(output)
+                        }
                     }
+                    Log.i(TAG, "Unpacked bundled default Needle 3 weights (${cactDestination.length() / (1024 * 1024)} MB)")
                 }
-                Log.i(TAG, "Unpacked bundled default Needle 3 weights (${cactDestination.length() / (1024 * 1024)} MB)")
+            }
+            ensureToolsJsonExists()
+        } catch (e: Exception) {
+            Log.w(TAG, "Needle dir/tools prep notice: ${e.message}")
+        }
+
+        // Primary path for Android 8.1 through 16+: packaged under jniLibs/arm64-v8a/libneedle3.so
+        // and extracted into read-only nativeLibraryDir (avoids SELinux filesDir W^X Permission denied).
+        val nativeDir = try {
+            context.applicationInfo?.nativeLibraryDir
+        } catch (_: Throwable) {
+            null
+        }
+        if (!nativeDir.isNullOrBlank()) {
+            val nativeBin = File(nativeDir, NATIVE_LIB_FILENAME)
+            if (nativeBin.exists() && nativeBin.isFile && nativeBin.length() > 0L) {
+                return nativeBin
+            }
+        }
+
+        // Fallback strictly for JVM unit tests or legacy installs where nativeLibraryDir is unavailable
+        val destination = File(context.filesDir, BINARY_FILENAME)
+        if (destination.exists() && destination.isFile && destination.length() > 0L) {
+            return destination
+        }
+        return try {
+            val assetManager = context.assets
+            val list = assetManager.list("needle") ?: emptyArray()
+            if (!list.contains(BINARY_FILENAME)) {
+                return null
             }
 
-            ensureToolsJsonExists()
+            assetManager.open(BINARY_ASSET_PATH).use { input ->
+                FileOutputStream(destination).use { output ->
+                    input.copyTo(output)
+                }
+            }
 
             destination.setReadable(true, false)
             destination.setExecutable(true, false)
@@ -190,7 +216,12 @@ class NeedleProcessManager(private val context: Context) {
             return NeedleExecOutput(false, "", "needle3.cact missing or <1MB at ${cactModelFile.absolutePath}", System.currentTimeMillis() - start)
         }
         val binary = prepareBinary()
-            ?: return NeedleExecOutput(false, "", "needle3 executable missing from assets/needle/needle3", System.currentTimeMillis() - start)
+            ?: return NeedleExecOutput(
+                false,
+                "",
+                "libneedle3.so missing from nativeLibraryDir (${context.applicationInfo?.nativeLibraryDir}) and fallback filesDir",
+                System.currentTimeMillis() - start
+            )
 
         return try {
             val threads = DeviceHardwareProfile.getOptimalThreadCount(context)

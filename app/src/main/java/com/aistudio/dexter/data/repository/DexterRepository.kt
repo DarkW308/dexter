@@ -1842,7 +1842,7 @@ class DexterRepository(val context: Context) {
             put("is_enabled", 1)
         }
         val id = dbHelper.insertWithIdempotencyAndUndo("system_rules", 15, requestId, values)
-        notifyDataChanged()
+        notifyRulesChanged()
         return id
     }
 
@@ -1851,13 +1851,13 @@ class DexterRepository(val context: Context) {
             put("is_enabled", if (isEnabled) 1 else 0)
         }
         val res = dbHelper.updateWhereWithUndo("system_rules", 15, values, "id = ?", arrayOf(ruleId.toString())) > 0
-        if (res) notifyDataChanged()
+        if (res) notifyRulesChanged()
         return res
     }
 
     fun deleteRule(ruleId: Long): Boolean {
         val res = dbHelper.deleteWhereWithUndo("system_rules", 15, "id = ?", arrayOf(ruleId.toString())) > 0
-        if (res) notifyDataChanged()
+        if (res) notifyRulesChanged()
         return res
     }
 
@@ -2126,11 +2126,25 @@ class DexterRepository(val context: Context) {
 
     companion object {
         private const val TAG = "DexterRepository"
+        @Volatile
+        var currentRevision: Long = 0L
+            private set
+
+        @Volatile
+        var rulesRevision: Long = 0L
+            private set
+
         private val _dataRevision = MutableSharedFlow<Long>(extraBufferCapacity = 1)
         val dataRevision: SharedFlow<Long> = _dataRevision.asSharedFlow()
 
         fun notifyDataChanged() {
+            currentRevision += 1L
             _dataRevision.tryEmit(System.currentTimeMillis())
+        }
+
+        fun notifyRulesChanged() {
+            rulesRevision += 1L
+            notifyDataChanged()
         }
 
         @Volatile

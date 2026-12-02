@@ -83,7 +83,8 @@ class Harness2Engine(
         val actions: List<ProposedAction>,
         val isDecomposed: Boolean = false,
         val explanation: String = "",
-        val normalizedUtterance: String = rawUtterance
+        val normalizedUtterance: String = rawUtterance,
+        val tierHistory: List<String> = emptyList()
     )
 
     data class ProbedPlan(
@@ -92,7 +93,8 @@ class Harness2Engine(
         val guardrailViolations: List<String>,
         val autoCorrectedParameters: Map<String, Any?>,
         val isSafeToExecute: Boolean,
-        val normalizedUtterance: String = rawUtterance
+        val normalizedUtterance: String = rawUtterance,
+        val tierHistory: List<String> = emptyList()
     )
 
     data class HarnessResult(
@@ -116,16 +118,32 @@ class Harness2Engine(
     /**
      * Executes the complete recursive harnessing loop on user input.
      */
-    suspend fun executeHarness(rawInput: String): HarnessResult = withContext(Dispatchers.IO) {
+    suspend fun executeHarness(
+        rawInput: String,
+        onToken: ((String) -> Unit)? = null
+    ): HarnessResult = withContext(Dispatchers.IO) {
         val startTime = System.currentTimeMillis()
-        val normalized = DexterIntentRouter.normalizeSpokenText(rawInput)
+        val initialNormalized = DexterIntentRouter.normalizeSpokenText(rawInput)
         val dbHelper = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context)
 
-        val deterministicReqId = generateDeterministicRequestId(normalized)
+        val memBreadcrumbs = mutableListOf<String>()
+        val slotMerged = DexterWorkingMemory.tryCompletePendingSlot(initialNormalized)
+        val afterSlot = if (slotMerged != null) {
+            memBreadcrumbs.add("Mem SlotMerge: \"$slotMerged\"")
+            slotMerged
+        } else {
+            initialNormalized
+        }
+        val resolvedInput = DexterWorkingMemory.resolveReferentialPronouns(afterSlot)
+        if (resolvedInput != afterSlot) {
+            memBreadcrumbs.add("Mem Pronoun: \"$resolvedInput\"")
+        }
+
+        val deterministicReqId = generateDeterministicRequestId(resolvedInput)
         val hContext = gatherEpisodicContext()
 
         // 1. Propose: Decompose intent into atomic tool candidates
-        val proposedPlan = propose(rawInput, hContext, deterministicReqId)
+        val proposedPlan = proposeWithResolved(rawInput, resolvedInput, hContext, deterministicReqId, memBreadcrumbs)
 
         // 2. Probe: Self-reflection, parameter sanity, and guardrail verification
         val probedPlan = probe(proposedPlan, hContext)
@@ -137,7 +155,7 @@ class Harness2Engine(
             val trace = VoiceDebugTraceStore.record(
                 VoiceExecutionTrace(
                     rawTranscript = rawInput,
-                    normalizedText = normalized,
+                    normalizedText = resolvedInput,
                     tierUsed = firstAction?.tierUsed ?: "PROBE",
                     matchedRuleOrModel = firstAction?.reasoning ?: "Guardrail Probe",
                     extractedSlots = firstAction?.parameters?.mapValues { it.value?.toString() ?: "null" } ?: emptyMap(),
@@ -145,10 +163,14 @@ class Harness2Engine(
                     finalIntent = firstAction?.intent ?: "UNKNOWN",
                     success = false,
                     summaryText = errorMsg,
-                    latencyMs = latency
+                    latencyMs = latency,
+                    tierHistory = probedPlan.tierHistory,
+                    activeEntitySummary = DexterWorkingMemory.describeActiveEntity(),
+                    pendingSlotSummary = DexterWorkingMemory.describePendingSlot()
                 ),
                 dbHelper
             )
+            DexterWorkingMemory.recordTurn(rawInput, errorMsg, firstAction?.intent ?: "UNKNOWN", 0)
             return@withContext HarnessResult(
                 success = false,
                 summaryText = errorMsg,
@@ -162,7 +184,10 @@ class Harness2Engine(
         }
 
         // 3. Compose: Execute transactionally and synthesize unified natural language output
-        val result = compose(probedPlan, startTime)
+        val result = compose(probedPlan, startTime, onToken)
+
+        // Update Short-Term Working Memory from execution outcome
+        updateWorkingMemory(rawInput, resolvedInput, probedPlan, result)
 
         // Level 2 Recursion: Extract experience into memory
         extractExperience(rawInput, probedPlan, result)
@@ -174,10 +199,28 @@ class Harness2Engine(
      * PROPOSE: Dissects user intent into structured candidates across the 16 SQLite segments.
      */
     private suspend fun propose(rawInput: String, hContext: HarnessContext, requestId: String = ""): ProposedPlan {
-        val clean = DexterIntentRouter.normalizeSpokenText(rawInput)
+        return proposeWithResolved(
+            rawInput = rawInput,
+            cleanInput = DexterIntentRouter.normalizeSpokenText(rawInput),
+            hContext = hContext,
+            requestId = requestId,
+            initialBreadcrumbs = emptyList()
+        )
+    }
+
+    private suspend fun proposeWithResolved(
+        rawInput: String,
+        cleanInput: String,
+        hContext: HarnessContext,
+        requestId: String = "",
+        initialBreadcrumbs: List<String> = emptyList()
+    ): ProposedPlan {
+        val clean = cleanInput
         val actions = mutableListOf<ProposedAction>()
+        val breadcrumbs = initialBreadcrumbs.toMutableList()
 
         // Check if query is multi-action using explicit command boundaries (never splits titles like "toast and jam")
+        val compoundStart = System.currentTimeMillis()
         val compoundParts = DexterIntentRouter.splitCompoundCommand(clean)
         if (compoundParts.size >= 2) {
             val subIntents = compoundParts.map { part -> part to DexterIntentRouter.parse(part) }
@@ -196,14 +239,19 @@ class Harness2Engine(
                         )
                     )
                 }
-                return ProposedPlan(rawInput, actions, isDecomposed = true, explanation = "Decomposed into ${actions.size} sub-actions.", normalizedUtterance = clean)
+                breadcrumbs.add("T1 Compound: PASS (${actions.size} actions) (${System.currentTimeMillis() - compoundStart}ms)")
+                return ProposedPlan(rawInput, actions, isDecomposed = true, explanation = "Decomposed into ${actions.size} sub-actions.", normalizedUtterance = clean, tierHistory = breadcrumbs)
             }
         }
 
         // Fast-Path Router Proposal
+        val t1Start = System.currentTimeMillis()
         val parsed = DexterIntentRouter.parse(clean)
+        val t1Ms = System.currentTimeMillis() - t1Start
         if (parsed.intent == "MISSING_SLOT") {
-            val params = mutableMapOf<String, Any?>("message" to (parsed.confirmationPrompt ?: "Missing required details."))
+            breadcrumbs.add("T1 Router: MISSING_SLOT (${t1Ms}ms)")
+            val params = parsed.parameters.toMutableMap()
+            params["message"] = parsed.confirmationPrompt ?: "Missing required details."
             actions.add(
                 ProposedAction(
                     intent = "MISSING_SLOT",
@@ -214,6 +262,7 @@ class Harness2Engine(
                 )
             )
         } else if (!parsed.isNegationOrClarification && parsed.intent != "UNKNOWN") {
+            breadcrumbs.add("T1 Router: PASS ${parsed.intent} (${t1Ms}ms)")
             val params = parsed.parameters.toMutableMap()
             if (requestId.isNotBlank()) params["request_id"] = requestId
             actions.add(
@@ -227,6 +276,7 @@ class Harness2Engine(
                 )
             )
         } else if (parsed.intent == "NEGATION_SAFETY") {
+            breadcrumbs.add("T1 Router: NEGATION_SAFETY (${t1Ms}ms)")
             actions.add(
                 ProposedAction(
                     intent = "NEGATION_SAFETY",
@@ -237,9 +287,15 @@ class Harness2Engine(
                 )
             )
         } else {
-            // Tier 2: Laya Slot-Filling Proposal
-            val layaRes = LayaEngine.getInstance(context).classify(clean)
-            if (layaRes.confidence >= 0.50f && layaRes.intent != "UNKNOWN") {
+            breadcrumbs.add("T1 Router: MISS (${t1Ms}ms)")
+
+            // Tier 2 (Optional Legacy): Skip 554 MB Laya ONNX on the critical path unless user explicitly downloaded it
+            val layaEngine = LayaEngine.getInstance(context)
+            val t2Start = System.currentTimeMillis()
+            val layaRes = if (layaEngine.hasPhysicalModel()) layaEngine.classify(clean) else null
+            val t2Ms = System.currentTimeMillis() - t2Start
+            if (layaRes != null && layaRes.confidence >= 0.50f && layaRes.intent != "UNKNOWN") {
+                breadcrumbs.add("T2 Laya: PASS ${layaRes.intent} (${t2Ms}ms)")
                 val params = layaRes.slots.toMutableMap()
                 if (requestId.isNotBlank()) params["request_id"] = requestId
                 val tier = if (layaRes.isModelBacked) "TIER2_LAYA_ONNX" else "TIER2_LAYA_RULES"
@@ -254,15 +310,45 @@ class Harness2Engine(
                     )
                 )
             } else {
+                val layaNote = if (layaRes == null) {
+                    "SKIP (optional 554MB ONNX retired)"
+                } else {
+                    layaEngine.lastDiagnosticNote.ifBlank { "MISS" }
+                }
+                breadcrumbs.add("T2 Laya: $layaNote (${t2Ms}ms)")
+
                 // Tier 2.5: Try real Needle 3 Cactus tool-calling when installed & executable
+                val needleEngine = Needle3Engine.getInstance(context)
+                val t25Start = System.currentTimeMillis()
                 val needleEnvelope = try {
-                    Needle3Engine.getInstance(context).queryToolCall(clean, requestId.ifBlank { "req_needle" })
-                } catch (_: Throwable) {
+                    needleEngine.queryToolCall(clean, requestId.ifBlank { "req_needle" })
+                } catch (t: Throwable) {
                     null
                 }
+                val t25Ms = System.currentTimeMillis() - t25Start
                 val needleAction = needleEnvelope?.action
                 if (needleAction != null && !needleEnvelope.needsClarification && needleAction.intent != "UNKNOWN") {
+                    breadcrumbs.add("T2.5 Needle: PASS ${needleAction.intent} (${t25Ms}ms)")
                     val params = needleAction.parameters.toMutableMap()
+                    if (needleAction.intent.startsWith("MATRIX_")) {
+                        val op = SegmentOp.entries.firstOrNull { "MATRIX_${it.name}" == needleAction.intent }
+                        val segId = (params["segment"] as? Number)?.toInt() ?: (params["segment_id"] as? Number)?.toInt() ?: 1
+                        if (op != null) {
+                            @Suppress("UNCHECKED_CAST")
+                            val backfilled = DexterCapabilityMatrix.backfillMatrixAction(
+                                utterance = clean,
+                                segmentId = segId,
+                                op = op,
+                                tableName = params["table"] as? String,
+                                targetQuery = params["target_query"] as? String,
+                                rawFields = (params["fields"] as? Map<String, Any?>) ?: emptyMap()
+                            )
+                            params["segment"] = backfilled.segment
+                            backfilled.tableName?.let { params["table"] = it }
+                            params["fields"] = backfilled.fields
+                            backfilled.targetQuery?.let { params["target_query"] = it }
+                        }
+                    }
                     if (requestId.isNotBlank()) params["request_id"] = requestId
                     actions.add(
                         ProposedAction(
@@ -276,34 +362,54 @@ class Harness2Engine(
                         )
                     )
                 } else {
-                    // Tier 3a: Scoped Schema JSON Extraction via Gemma 3 270M GGUF (1-3 candidate segments only)
+                    breadcrumbs.add("T2.5 Needle: ${needleEngine.lastToolCallDiagnostic.ifBlank { "SKIP/FAIL" }} (${t25Ms}ms)")
+
+                    // Tier 3a: Scoped Schema JSON Extraction via Gemma 3 270M GGUF (with sub-table + field backfill)
                     val gemmaEngine = Gemma3Engine.getInstance(context)
+                    val t3Start = System.currentTimeMillis()
                     val scopedCmd = try {
                         gemmaEngine.extractStructuredCommand(clean)
                     } catch (_: Throwable) {
                         null
                     }
+                    val t3Ms = System.currentTimeMillis() - t3Start
                     if (scopedCmd != null) {
-                        val isBulkDelete = scopedCmd.op == SegmentOp.DELETE && scopedCmd.targetQuery.equals("ALL", ignoreCase = true)
+                        val resolvedCmd = if (scopedCmd.tableName.isNullOrBlank() || scopedCmd.fields.isEmpty()) {
+                            DexterCapabilityMatrix.backfillMatrixAction(
+                                utterance = clean,
+                                segmentId = scopedCmd.segment,
+                                op = scopedCmd.op,
+                                tableName = scopedCmd.tableName,
+                                targetQuery = scopedCmd.targetQuery,
+                                rawFields = scopedCmd.fields
+                            )
+                        } else {
+                            scopedCmd
+                        }
+                        breadcrumbs.add("T3 Gemma: ${gemmaEngine.lastExtractDiagnostic.ifBlank { "PASS seg=${resolvedCmd.segment}" }} (${t3Ms}ms)")
+                        val isBulkDelete = resolvedCmd.op == SegmentOp.DELETE && resolvedCmd.targetQuery.equals("ALL", ignoreCase = true)
                         val params = mutableMapOf<String, Any?>(
-                            "segment" to scopedCmd.segment,
-                            "fields" to scopedCmd.fields
+                            "segment" to resolvedCmd.segment,
+                            "fields" to resolvedCmd.fields
                         )
-                        scopedCmd.targetQuery?.let { params["target_query"] = it }
+                        resolvedCmd.tableName?.let { params["table"] = it }
+                        resolvedCmd.targetQuery?.let { params["target_query"] = it }
                         if (isBulkDelete) params["is_bulk"] = true
                         if (requestId.isNotBlank()) params["request_id"] = requestId
                         actions.add(
                             ProposedAction(
-                                intent = "MATRIX_${scopedCmd.op.name}",
+                                intent = "MATRIX_${resolvedCmd.op.name}",
                                 parameters = params,
                                 confidence = 0.80f,
-                                reasoning = "Harness² Gemma 3 Scoped Schema Contract (Segment ${scopedCmd.segment})",
+                                reasoning = "Harness² Gemma 3 Scoped Schema Contract (Segment ${resolvedCmd.segment}${resolvedCmd.tableName?.let { "/$it" } ?: ""})",
                                 requiresConfirmation = isBulkDelete,
                                 isModelBacked = true,
                                 tierUsed = "TIER3_GEMMA_SCHEMA"
                             )
                         )
                     } else {
+                        breadcrumbs.add("T3 Gemma: ${gemmaEngine.lastExtractDiagnostic.ifBlank { "MISS" }} (${t3Ms}ms)")
+
                         // Tier 3b: Conversational synthesis ONLY for genuinely conversational prompts; never silent Morning Briefing for failed commands
                         val cleanLower = clean.lowercase()
                         val isConversational = DexterIntentRouter.isConversationalNeedleQuery(cleanLower) ||
@@ -311,6 +417,7 @@ class Harness2Engine(
                         if (isConversational) {
                             val params = mutableMapOf<String, Any?>("query" to clean)
                             if (requestId.isNotBlank()) params["request_id"] = requestId
+                            breadcrumbs.add("T3b Synthesize: PASS")
                             actions.add(
                                 ProposedAction(
                                     intent = "SYNTHESIZE_REPLY",
@@ -322,6 +429,7 @@ class Harness2Engine(
                                 )
                             )
                         } else {
+                            breadcrumbs.add("T1 Clarify: UNRECOGNIZED_COMMAND")
                             actions.add(
                                 ProposedAction(
                                     intent = "UNRECOGNIZED_COMMAND",
@@ -337,7 +445,7 @@ class Harness2Engine(
             }
         }
 
-        return ProposedPlan(rawInput, actions, normalizedUtterance = clean)
+        return ProposedPlan(rawInput, actions, normalizedUtterance = clean, tierHistory = breadcrumbs)
     }
 
     /**
@@ -410,7 +518,9 @@ class Harness2Engine(
             validatedActions = validated,
             guardrailViolations = violations,
             autoCorrectedParameters = corrections,
-            isSafeToExecute = violations.isEmpty()
+            isSafeToExecute = violations.isEmpty(),
+            normalizedUtterance = plan.normalizedUtterance,
+            tierHistory = plan.tierHistory
         )
     }
 
@@ -426,27 +536,38 @@ class Harness2Engine(
 
     /**
      * COMPOSE: Executes validated atomic actions and composes natural language response.
-     * Hands-free speed: Direct actions execute straight into SQLite (<45ms).
-     * Synthesize reply: Gathers SQLite rows across target segments and passes into Gemma 3 (maxNewTokens=96).
+     * Hands-free speed: Direct CRUD actions execute straight into SQLite (<50ms) without waking generative LLM.
+     * Conversational queries: Retrieves budgeted Scoped 16-Segment RAG (<=800 chars, <25ms) and streams active GGUF.
      */
-    private suspend fun compose(probed: ProbedPlan, startTime: Long): HarnessResult {
+    private suspend fun compose(
+        probed: ProbedPlan,
+        startTime: Long,
+        onToken: ((String) -> Unit)? = null
+    ): HarnessResult {
         val results = mutableListOf<ActionResult>()
         val speechParts = mutableListOf<String>()
         var requiresConfirmation = false
         var confirmationPrompt: String? = null
         var pendingContract: ActionContract? = null
+        val dbHelper = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context)
 
         for (action in probed.validatedActions) {
             if (action.intent == "GENERAL" || action.intent == "SYNTHESIZE_REPLY" || action.intent == "CONVERSATIONAL_REASONING") {
                 val query = (action.parameters["query"] as? String)
                     ?: probed.rawUtterance
-                val contextData = buildLiveDatabaseContext()
-                val spoken = Gemma3Engine.getInstance(context).synthesize(query, contextData, repository)
+                val ragPacket = DexterRagRetriever.retrieveContextPacket(
+                    context = context,
+                    query = query,
+                    repository = repository,
+                    dbHelper = dbHelper,
+                    logAuditRead = true
+                )
+                val spoken = Gemma3Engine.getInstance(context).synthesize(query, ragPacket.text, repository, onToken)
                 val res = ActionResult(
                     success = true,
                     intent = "SYNTHESIZE_REPLY",
                     message = spoken,
-                    data = mapOf("spokenAnswer" to spoken)
+                    data = mapOf("spokenAnswer" to spoken, "ragChars" to ragPacket.text.length)
                 )
                 results.add(res)
                 speechParts.add(spoken)
@@ -481,8 +602,20 @@ class Harness2Engine(
                 "MATRIX_CREATE", "MATRIX_UPDATE", "MATRIX_DELETE"
             )
         }
+        val touchedRulesSeg = probed.validatedActions.any {
+            it.intent == "CREATE_RULE" || ((it.parameters["segment"] as? Number)?.toInt() == 15)
+        }
         if (isMutation) {
-            com.aistudio.dexter.data.repository.DexterRepository.notifyDataChanged()
+            if (touchedRulesSeg) {
+                com.aistudio.dexter.data.repository.DexterRepository.notifyRulesChanged()
+            } else {
+                com.aistudio.dexter.data.repository.DexterRepository.notifyDataChanged()
+            }
+            if (isModel) {
+                val primaryTier = probed.validatedActions.firstOrNull { it.isModelBacked }?.tierUsed ?: "MODEL"
+                val primaryIntent = results.firstOrNull()?.intent ?: "UNKNOWN"
+                DexterRagRetriever.logModelDrivenWrite(repository, primaryIntent, primaryTier, combinedMessage, true)
+            }
         }
         val latency = System.currentTimeMillis() - startTime
 
@@ -503,9 +636,12 @@ class Harness2Engine(
                 finalIntent = results.firstOrNull()?.intent ?: (primaryAction?.intent ?: "UNKNOWN"),
                 success = results.all { it.success },
                 summaryText = combinedMessage,
-                latencyMs = latency
+                latencyMs = latency,
+                tierHistory = probed.tierHistory,
+                activeEntitySummary = DexterWorkingMemory.describeActiveEntity(),
+                pendingSlotSummary = DexterWorkingMemory.describePendingSlot()
             ),
-            com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context)
+            dbHelper
         )
 
         return HarnessResult(
@@ -523,26 +659,122 @@ class Harness2Engine(
         )
     }
 
-    private fun buildLiveDatabaseContext(): String {
-        return buildString {
-            try {
-                val briefing = repository.getDailyBriefing()
-                append("Pending tasks: ").append(briefing.pendingTasksCount).append(". ")
-                briefing.topPriorityTask?.let { append("Top priority: ").append(it).append(". ") }
-                append("Spent today: ₹").append(briefing.todaySpentMinor / 100).append(". ")
-                val hydration = repository.getHydrationTodayMl()
-                append("Hydration: ").append(hydration).append(" ml. ")
-                val habits = repository.listHabits()
-                val habitsDone = habits.count { it.isDoneToday }
-                append("Habits done: ").append(habitsDone).append("/").append(habits.size).append(". ")
-                val schedule = repository.listScheduleBlocks()
-                if (schedule.isNotEmpty()) {
-                    append("Current schedule block: ").append(schedule.first().title).append(". ")
+    private fun updateWorkingMemory(
+        rawInput: String,
+        resolvedInput: String,
+        probed: ProbedPlan,
+        result: HarnessResult
+    ) {
+        val primaryAction = probed.validatedActions.firstOrNull()
+        val primaryResult = result.actionResults.firstOrNull()
+        val finalIntent = primaryResult?.intent ?: primaryAction?.intent ?: "UNKNOWN"
+        val segId = (primaryAction?.parameters?.get("segment") as? Number)?.toInt()
+            ?: (primaryResult?.data?.get("segment") as? Number)?.toInt()
+            ?: inferSegmentIdFromIntent(finalIntent)
+
+        // 1. Save pendingSlotState when MISSING_SLOT / MISSING_REQUIRED_SLOT occurs
+        val missingAction = probed.validatedActions.firstOrNull { it.intent == "MISSING_SLOT" || it.intent == "CLARIFY_MISSING_SLOT" }
+        val missingResult = result.actionResults.firstOrNull { it.errorCode == "MISSING_REQUIRED_SLOT" || it.intent == "MISSING_SLOT" }
+        if (missingAction != null || missingResult != null) {
+            val incompleteIntent = (missingAction?.parameters?.get("incomplete_intent") as? String)
+                ?: primaryAction?.intent
+                ?: "UNKNOWN"
+            val missingSlot = (missingAction?.parameters?.get("missing_slot") as? String) ?: "value"
+            val pendingTable = (missingAction?.parameters?.get("table") as? String)
+                ?: (primaryAction?.parameters?.get("table") as? String)
+            val originalUtterance = (missingAction?.parameters?.get("original_utterance") as? String)
+                ?: resolvedInput
+            val promptText = missingResult?.message ?: result.summaryText
+            DexterWorkingMemory.setPendingSlot(
+                DexterWorkingMemory.PendingSlotState(
+                    incompleteIntent = incompleteIntent,
+                    segmentId = segId,
+                    tableName = pendingTable,
+                    partialSlots = primaryAction?.parameters ?: emptyMap(),
+                    missingSlotName = missingSlot,
+                    promptText = promptText,
+                    originalUtterance = originalUtterance
+                )
+            )
+            DexterWorkingMemory.recordTurn(rawInput, result.summaryText, finalIntent, segId)
+            return
+        }
+
+        // 2. Track lastActiveEntity after successful CREATE / UPDATE / LIST / SEARCH
+        val isEntityTrackable = finalIntent in setOf(
+            "CREATE_TASK", "COMPLETE_TASK_TITLE", "SEARCH_TASKS", "LIST_TASKS",
+            "LOG_EXPENSE", "LOG_TRANSACTION", "LOG_JOURNAL", "LIST_JOURNAL",
+            "CREATE_GOAL", "LIST_GOALS", "CREATE_PROJECT", "CREATE_MILESTONE",
+            "COMPLETE_MILESTONE", "UPDATE_PROJECT_DEADLINE", "LIST_PROJECTS", "GET_PROJECT_STATUS",
+            "CREATE_ALARM", "LIST_ALARMS", "CREATE_SCHEDULE_BLOCK", "CREATE_PERSON",
+            "LOG_INTERACTION", "LOG_HYDRATION", "LOG_SLEEP", "LOG_MOOD",
+            "CREATE_HABIT", "COMPLETE_HABIT", "SAVE_KNOWLEDGE", "CAPTURE_INTAKE",
+            "CREATE_RULE", "CREATE_ATTENTION",
+            "MATRIX_CREATE", "MATRIX_UPDATE", "MATRIX_LIST", "MATRIX_SEARCH"
+        )
+        if (result.success && isEntityTrackable && primaryAction != null) {
+            val tableName = (primaryResult?.data?.get("table") as? String)
+                ?: (primaryAction.parameters["table"] as? String)
+                ?: DexterCapabilityMatrix.getSegment(segId)?.tableName
+                ?: "tasks"
+            val target = DexterCapabilityMatrix.resolveTarget(segId, tableName)
+            val displayCol = target?.displayColumn ?: "title"
+            @Suppress("UNCHECKED_CAST")
+            val fields = primaryAction.parameters["fields"] as? Map<String, Any?>
+            @Suppress("UNCHECKED_CAST")
+            val firstRow = (primaryResult?.data?.get("rows") as? List<Map<String, Any?>>)?.firstOrNull()
+            val taskObj = primaryResult?.data?.get("task") as? com.aistudio.dexter.data.model.TaskItem
+            val firstTask = (primaryResult?.data?.get("tasks") as? List<*>)?.firstOrNull() as? com.aistudio.dexter.data.model.TaskItem
+            val titleCandidate = taskObj?.title
+                ?: firstTask?.title
+                ?: (primaryResult?.data?.get("title") as? String)
+                ?: firstRow?.get(displayCol)?.toString()
+                ?: firstRow?.get("title")?.toString()
+                ?: firstRow?.get("name")?.toString()
+                ?: fields?.get(displayCol)?.toString()
+                ?: fields?.get("title")?.toString()
+                ?: fields?.get("name")?.toString()
+                ?: (primaryAction.parameters[displayCol] as? String)
+                ?: (primaryAction.parameters["title"] as? String)
+                ?: (primaryAction.parameters["name"] as? String)
+                ?: (primaryAction.parameters["label"] as? String)
+                ?: (primaryAction.parameters["description"] as? String)
+                ?: (primaryAction.parameters["target_query"] as? String)?.let {
+                    com.aistudio.dexter.data.db.DexterDatabaseHelper.extractEntityQueryTokens(it).joinToString(" ")
                 }
-            } catch (e: Exception) {
-                append("Operational metrics standing by.")
+            val recId = primaryResult?.entityId
+                ?: taskObj?.id
+                ?: firstTask?.id
+                ?: (firstRow?.get("id") as? Number)?.toLong()
+            if (!titleCandidate.isNullOrBlank()) {
+                DexterWorkingMemory.recordActiveEntity(
+                    segmentId = segId,
+                    tableName = tableName,
+                    recordId = recId,
+                    displayTitle = titleCandidate
+                )
             }
         }
+
+        DexterWorkingMemory.recordTurn(rawInput, result.summaryText, finalIntent, segId)
+    }
+
+    private fun inferSegmentIdFromIntent(intent: String): Int = when {
+        intent.contains("TASK") -> 1
+        intent.contains("PROJECT") || intent.contains("MILESTONE") -> 2
+        intent.contains("EXPENSE") || intent.contains("TRANSACTION") || intent.contains("SPENT") -> 3
+        intent.contains("GOAL") -> 4
+        intent.contains("JOURNAL") -> 5
+        intent.contains("ALARM") -> 6
+        intent.contains("SCHEDULE") -> 7
+        intent.contains("PERSON") || intent.contains("INTERACTION") -> 8
+        intent.contains("SLEEP") || intent.contains("HYDRATION") || intent.contains("MOOD") -> 9
+        intent.contains("HABIT") -> 10
+        intent.contains("KNOWLEDGE") -> 11
+        intent.contains("INTAKE") -> 12
+        intent.contains("ATTENTION") -> 13
+        intent.contains("RULE") -> 15
+        else -> 1
     }
 
     // -------------------------------------------------------------

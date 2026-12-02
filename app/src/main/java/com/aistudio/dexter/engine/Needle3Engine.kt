@@ -49,6 +49,12 @@ class Needle3Engine private constructor(private val context: Context?) {
     private val isModelLoaded = AtomicBoolean(false)
     @Volatile
     private var lastOnnxError: String? = null
+    @Volatile
+    var lastToolCallDiagnostic: String = ""
+        private set
+
+    fun isRuntimeInstalled(): Boolean = processManager?.hasValidCactModel() == true
+    fun isDaemonRunning(): Boolean = processManager?.isDaemonActive() == true
     private val processManager: NeedleProcessManager? by lazy {
         context?.let { NeedleProcessManager(it) }
     }
@@ -387,28 +393,50 @@ class Needle3Engine private constructor(private val context: Context?) {
      * to extract a real tool call from `needle3.cact`.
      */
     suspend fun queryToolCall(userText: String, requestId: String = "req_needle"): ValidatedEnvelope? = withContext(Dispatchers.IO) {
-        val pm = processManager ?: return@withContext null
-        val hc = httpClient ?: return@withContext null
-        if (!pm.hasValidCactModel()) return@withContext null
+        val pm = processManager
+        val hc = httpClient
+        if (pm == null || hc == null) {
+            lastToolCallDiagnostic = "SKIP (no context)"
+            return@withContext null
+        }
+        if (!pm.hasValidCactModel()) {
+            lastToolCallDiagnostic = "SKIP (needle3.cact not installed)"
+            return@withContext null
+        }
 
         // Fast short-circuit if OS previously blocked filesDir execve() permanently
         val prevErr = pm.lastLaunchError
         if (prevErr != null && prevErr.contains("SELinux", ignoreCase = true) && !pm.isDaemonActive()) {
+            lastToolCallDiagnostic = "SKIP ($prevErr)"
             return@withContext null
         }
 
         if (pm.isDaemonActive() && pm.checkHealth()) {
             val env = hc.queryLiveDaemon(userText, requestId)
-            if (env?.action != null) return@withContext env
+            if (env?.action != null) {
+                lastToolCallDiagnostic = "PASS daemon (${env.action.intent})"
+                return@withContext env
+            }
         }
 
         val oneShot = pm.runOneShotPrompt(userText, maxTokens = 96)
-        if (!oneShot.success || oneShot.output.isBlank()) return@withContext null
-        val envelopeMap = NeedleHttpClient.parseNeedleOutputToEnvelope(oneShot.output)?.toMutableMap() ?: return@withContext null
+        if (!oneShot.success || oneShot.output.isBlank()) {
+            lastToolCallDiagnostic = "FAIL (${oneShot.error ?: "empty CLI output"})"
+            return@withContext null
+        }
+        val envelopeMap = NeedleHttpClient.parseNeedleOutputToEnvelope(oneShot.output)?.toMutableMap()
+        if (envelopeMap == null) {
+            val snippet = oneShot.output.replace("\n", " ").take(80)
+            lastToolCallDiagnostic = "FAIL (unparseable: \"$snippet\")"
+            return@withContext null
+        }
         if (envelopeMap["request_id"] == null) envelopeMap["request_id"] = requestId
         return@withContext try {
-            DexterContractValidator.validateEnvelope(envelopeMap)
+            val validated = DexterContractValidator.validateEnvelope(envelopeMap)
+            lastToolCallDiagnostic = if (validated.action != null) "PASS (${validated.action.intent})" else "FAIL (clarify: ${validated.clarificationPrompt})"
+            validated
         } catch (e: Exception) {
+            lastToolCallDiagnostic = "FAIL (contract: ${e.message})"
             Log.w(TAG, "Needle 3 tool call validation notice: ${e.message}")
             null
         }
@@ -444,6 +472,7 @@ class Needle3Engine private constructor(private val context: Context?) {
         }
 
         val pm = processManager
+        val resolvedBin = pm?.resolvedBinaryPath ?: "unresolved"
         if (hasCact && pm != null) {
             val start = System.currentTimeMillis()
             val hc = httpClient
@@ -452,14 +481,14 @@ class Needle3Engine private constructor(private val context: Context?) {
                 if (!raw.isNullOrBlank()) {
                     return@withContext ModelHealthReport(
                         modelName = "Needle 3 (121M Cactus / Tool-Caller)",
-                        filePath = cactFile.absolutePath,
+                        filePath = "${cactFile.absolutePath} (bin=$resolvedBin)",
                         fileSizeBytes = cactFile.length(),
                         fileFound = true,
                         loadPassed = true,
                         isNeuralInference = true,
                         errorMessage = null,
                         latencyMs = System.currentTimeMillis() - start,
-                        sampleOutput = raw.replace("\n", " ").take(95)
+                        sampleOutput = "[bin=$resolvedBin] " + raw.replace("\n", " ").take(95)
                     )
                 }
             }
@@ -468,14 +497,14 @@ class Needle3Engine private constructor(private val context: Context?) {
             if (execResult.success) {
                 return@withContext ModelHealthReport(
                     modelName = "Needle 3 (121M Cactus / Tool-Caller)",
-                    filePath = cactFile.absolutePath,
+                    filePath = "${cactFile.absolutePath} (bin=$resolvedBin)",
                     fileSizeBytes = cactFile.length(),
                     fileFound = true,
                     loadPassed = true,
                     isNeuralInference = true,
                     errorMessage = null,
                     latencyMs = execResult.latencyMs,
-                    sampleOutput = execResult.output.replace("\n", " ").take(95)
+                    sampleOutput = "[bin=$resolvedBin] " + execResult.output.replace("\n", " ").take(95)
                 )
             }
 
@@ -483,12 +512,12 @@ class Needle3Engine private constructor(private val context: Context?) {
             if (!hasOnnx) {
                 return@withContext ModelHealthReport(
                     modelName = "Needle 3 (121M Cactus / Tool-Caller)",
-                    filePath = cactFile.absolutePath,
+                    filePath = "${cactFile.absolutePath} (bin=$resolvedBin)",
                     fileSizeBytes = cactFile.length(),
                     fileFound = true,
                     loadPassed = false,
                     isNeuralInference = false,
-                    errorMessage = execResult.error ?: pm.lastLaunchError ?: "Failed executing needle3 binary on needle3.cact.",
+                    errorMessage = "[bin=$resolvedBin] " + (execResult.error ?: pm.lastLaunchError ?: "Failed executing needle3 binary on needle3.cact."),
                     latencyMs = execResult.latencyMs,
                     sampleOutput = ""
                 )

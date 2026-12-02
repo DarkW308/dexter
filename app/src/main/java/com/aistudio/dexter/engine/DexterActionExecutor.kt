@@ -673,33 +673,67 @@ class DexterActionExecutor(
                 }
             }
 
-            // 17d. UPDATE_PROJECT_DEADLINE
+            // 17d. UPDATE_PROJECT_DEADLINE (supports ASR homophones via fuzzy token-overlap matching)
             "UPDATE_PROJECT_DEADLINE" -> {
                 val projectName = (action.parameters["project_name"] as? String ?: action.parameters["name"] as? String ?: "").trim()
                 val deadline = (action.parameters["deadline"] as? String ?: "").trim()
 
-                val allProjects = repository.listProjects()
-                val targetProject = if (projectName.isNotBlank()) {
-                    allProjects.firstOrNull { it.name.equals(projectName, ignoreCase = true) }
+                val dbHelper = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context ?: repository.context)
+                val allProjects = try { repository.listProjects() } catch (_: Exception) { emptyList() }
+                var resolvedProjectId: Long? = null
+                var resolvedProjectName: String? = null
+
+                if (projectName.isNotBlank()) {
+                    val directMatch = allProjects.firstOrNull { it.name.equals(projectName, ignoreCase = true) }
                         ?: allProjects.firstOrNull { it.name.contains(projectName, ignoreCase = true) }
+                    if (directMatch != null) {
+                        resolvedProjectId = directMatch.id
+                        resolvedProjectName = directMatch.name
+                    } else {
+                        val dbResolved = try { dbHelper.resolveEntity(2, projectName, "projects") } catch (_: Exception) { null }
+                        if (dbResolved != null) {
+                            resolvedProjectId = dbResolved.recordId
+                            resolvedProjectName = dbResolved.displayValue
+                        } else {
+                            val scored = allProjects
+                                .map { it to com.aistudio.dexter.data.db.DexterDatabaseHelper.scoreEntityCandidate(projectName, it.name) }
+                                .filter { it.second >= 0.45 }
+                                .maxByOrNull { it.second }?.first
+                            if (scored != null) {
+                                resolvedProjectId = scored.id
+                                resolvedProjectName = scored.name
+                            }
+                        }
+                    }
                 } else {
-                    allProjects.firstOrNull()
+                    allProjects.firstOrNull()?.let {
+                        resolvedProjectId = it.id
+                        resolvedProjectName = it.name
+                    }
                 }
 
-                if (targetProject != null && deadline.isNotBlank()) {
-                    repository.updateProjectDeadline(targetProject.id, deadline)
+                if (resolvedProjectId != null && deadline.isNotBlank()) {
+                    repository.updateProjectDeadline(resolvedProjectId!!, deadline)
                     ActionResult(
                         success = true,
                         intent = "UPDATE_PROJECT_DEADLINE",
-                        message = "Updated deadline for project '${targetProject.name}' to $deadline.",
+                        message = "Updated deadline for project '${resolvedProjectName ?: projectName}' to $deadline.",
                         entityType = "PROJECT",
-                        entityId = targetProject.id
+                        entityId = resolvedProjectId
+                    )
+                } else if (projectName.isNotBlank() && resolvedProjectId == null) {
+                    ActionResult(
+                        success = false,
+                        intent = "UPDATE_PROJECT_DEADLINE",
+                        message = "No matching project found for '$projectName'.",
+                        errorCode = "ENTITY_NOT_FOUND"
                     )
                 } else {
                     ActionResult(
                         success = false,
                         intent = "UPDATE_PROJECT_DEADLINE",
-                        message = "Please specify which project and the target deadline."
+                        message = "Please specify which project and the target deadline.",
+                        errorCode = "MISSING_REQUIRED_SLOT"
                     )
                 }
             }
@@ -1265,6 +1299,46 @@ class DexterActionExecutor(
                         "accessedSegments" to result.accessedSegments,
                         "latencyMs" to result.latencyMs,
                         "personaTone" to result.personaTone
+                    )
+                )
+            }
+
+            "SYSTEM_DIAGNOSTIC_STATUS" -> {
+                val ctx = context ?: repository.context
+                val dbHelper = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(ctx)
+                val totalRecords = DexterCapabilityMatrix.ALL_SEGMENTS.sumOf { seg ->
+                    try { dbHelper.countSegment(seg.segmentId) } catch (_: Exception) { 0 }
+                }
+                val layaEngine = LayaEngine.getInstance(ctx)
+                val layaStatus = when {
+                    layaEngine.isAvailable -> "Loaded"
+                    layaEngine.hasPhysicalModel() -> "Installed"
+                    else -> "Rules Fallback"
+                }
+                val needleEngine = Needle3Engine.getInstance(ctx)
+                val needleStatus = when {
+                    needleEngine.isDaemonRunning() -> "Loaded"
+                    needleEngine.isRuntimeInstalled() -> "Installed"
+                    else -> "Fallback"
+                }
+                val gemmaEngine = Gemma3Engine.getInstance(ctx)
+                val gemmaStatus = when {
+                    gemmaEngine.isLoadedInMemory() -> "Loaded"
+                    gemmaEngine.isInstalled() -> "Installed"
+                    else -> "Not Installed"
+                }
+                val msg = "System diagnostic OK: $totalRecords total records across 16 segments. " +
+                    "Laya: $layaStatus | Needle 3: $needleStatus | Gemma 3: $gemmaStatus."
+                ActionResult(
+                    success = true,
+                    intent = "SYSTEM_DIAGNOSTIC_STATUS",
+                    message = msg,
+                    entityType = "SYSTEM",
+                    data = mapOf(
+                        "totalRecords" to totalRecords,
+                        "layaStatus" to layaStatus,
+                        "needleStatus" to needleStatus,
+                        "gemmaStatus" to gemmaStatus
                     )
                 )
             }

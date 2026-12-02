@@ -53,12 +53,25 @@ class Gemma3Engine private constructor(private val context: Context) {
 
     val modelFile: File
         get() {
-            val gguf = File(context.filesDir, "models/$MODEL_FILENAME")
-            if (gguf.exists() && gguf.length() > 1024 * 1024L) return gguf
+            val activeGguf = try {
+                ModelDownloadManager.getInstance(context).getActiveConversationalFile()
+            } catch (_: Throwable) {
+                File(context.filesDir, "models/$MODEL_FILENAME")
+            }
+            if (activeGguf.exists() && activeGguf.length() > 1024 * 1024L) return activeGguf
             val onnx = File(context.filesDir, "models/$ONNX_MODEL_FILENAME")
             if (onnx.exists() && onnx.length() > 1024 * 1024L) return onnx
-            return gguf
+            return activeGguf
         }
+
+    fun getActiveBrainLabel(): String {
+        val name = modelFile.name.lowercase()
+        return if (name.contains("qwen")) {
+            "Qwen 2.5 0.5B Instruct (Smart Jarvis)"
+        } else {
+            "Gemma 3 270M-IT (Lite / Fast)"
+        }
+    }
 
     init {
         registerMemoryTrimCallbacks()
@@ -93,6 +106,12 @@ class Gemma3Engine private constructor(private val context: Context) {
         return f.exists() && f.length() > 1024 * 1024L
     }
 
+    fun isLoadedInMemory(): Boolean = smolLm != null
+
+    @Volatile
+    var lastExtractDiagnostic: String = ""
+        private set
+
     private fun resetIdleTimer() {
         idleJob?.cancel()
         val timeoutMs = DeviceHardwareProfile.getAdaptiveGemmaTimeoutMs(context)
@@ -118,7 +137,7 @@ class Gemma3Engine private constructor(private val context: Context) {
                 useMlock = false
             )
         )
-        instance.addSystemPrompt("You are Dexter, an offline personal productivity assistant. Answer directly in 1-2 brief sentences based strictly on provided records.")
+        instance.addSystemPrompt("You are Dexter, an offline Jarvis personal productivity assistant. Answer directly in 1-2 brief spoken sentences using strictly the provided records and rules.")
         return instance
     }
 
@@ -212,14 +231,15 @@ class Gemma3Engine private constructor(private val context: Context) {
     suspend fun synthesize(
         query: String,
         contextData: String,
-        repository: DexterRepository?
+        repository: DexterRepository?,
+        onToken: ((String) -> Unit)? = null
     ): String = withContext(Dispatchers.IO) {
         resetIdleTimer()
 
         val userPrompt = buildString {
             if (contextData.isNotBlank()) {
-                append("Live Database Records:\n")
-                append(contextData.trim().take(600))
+                append("Scoped Memory & Records:\n")
+                append(contextData.trim().take(DexterRagRetriever.MAX_PACKET_CHARS))
                 append("\n\n")
             }
             append("User Request: ")
@@ -229,18 +249,20 @@ class Gemma3Engine private constructor(private val context: Context) {
 
         if (ensureLoaded()) {
             try {
-                val answer = runGenerativeInference(userPrompt, MAX_NEW_TOKENS)
+                val answer = runGenerativeInference(userPrompt, MAX_NEW_TOKENS, onToken)
                 if (answer.isNotBlank()) {
                     return@withContext answer
                 }
             } catch (t: Throwable) {
                 lastLoadError = "${t::class.java.simpleName}: ${t.message}"
-                Log.w(TAG, "Gemma 3 execution notice: ${t.message}. Using calibrated fallback.", t)
+                Log.w(TAG, "${getActiveBrainLabel()} execution notice: ${t.message}. Using calibrated fallback.", t)
             }
         }
 
         // Offline Fallback when model is missing or failed to generate (never inject Morning Briefing text!)
-        return@withContext NeedleConversationalEngine.synthesizeResponse(query, repository).spokenAnswer
+        val fallback = NeedleConversationalEngine.synthesizeResponse(query, repository).spokenAnswer
+        if (fallback.isNotBlank()) onToken?.invoke(fallback)
+        return@withContext fallback
     }
 
     /**
@@ -248,19 +270,38 @@ class Gemma3Engine private constructor(private val context: Context) {
      * into Gemma 3 270M so it emits a strict JSON CRUD contract instead of guessing fake defaults.
      */
     suspend fun extractStructuredCommand(utterance: String): StructuredMatrixCommand? = withContext(Dispatchers.IO) {
-        if (!isInstalled() || !ensureLoaded()) return@withContext null
+        if (!isInstalled()) {
+            lastExtractDiagnostic = "SKIP (GGUF not installed)"
+            return@withContext null
+        }
+        if (!ensureLoaded()) {
+            lastExtractDiagnostic = "FAIL (${lastLoadError ?: "GGUF load failed"})"
+            return@withContext null
+        }
         val scopedContext = DexterCapabilityMatrix.buildScopedPromptContext(utterance)
         val prompt = "$scopedContext\n\nUser Command: \"${utterance.trim()}\"\nJSON Output:"
         return@withContext try {
             val raw = runGenerativeInference(prompt, MAX_NEW_TOKENS)
-            DexterCapabilityMatrix.parseStructuredContractJson(raw)
+            val snippet = raw.replace("\n", " ").replace(Regex("\\s+"), " ").trim().take(120)
+            val parsed = DexterCapabilityMatrix.parseStructuredContractJson(raw, utterance)
+            lastExtractDiagnostic = if (parsed != null) {
+                "PASS seg=${parsed.segment} op=${parsed.op.name} raw=\"$snippet\""
+            } else {
+                "MISS raw=\"$snippet\""
+            }
+            parsed
         } catch (t: Throwable) {
+            lastExtractDiagnostic = "FAIL (${t.message})"
             Log.w(TAG, "Gemma 3 scoped schema extraction notice: ${t.message}")
             null
         }
     }
 
-    private suspend fun runGenerativeInference(userPrompt: String, maxTokens: Int): String = inferenceMutex.withLock {
+    private suspend fun runGenerativeInference(
+        userPrompt: String,
+        maxTokens: Int,
+        onToken: ((String) -> Unit)? = null
+    ): String = inferenceMutex.withLock {
         var model = smolLm ?: return@withLock ""
         // Reset session if accumulated prompt history approaches the 1024-token window
         if (try { model.getContextLengthUsed() } catch (_: Throwable) { 0 } > 700) {
@@ -279,13 +320,19 @@ class Gemma3Engine private constructor(private val context: Context) {
             .collect { piece ->
                 sb.append(piece)
                 generatedTokens++
+                val cleanPiece = piece
+                    .replace("<end_of_turn>", "")
+                    .replace("<eos>", "")
+                if (cleanPiece.isNotEmpty()) {
+                    onToken?.invoke(cleanPiece)
+                }
             }
 
         val cleaned = sb.toString()
             .replace("<end_of_turn>", "")
             .replace("<eos>", "")
             .trim()
-        Log.d(TAG, "Gemma 3 generated $generatedTokens tokens (${model.getResponseGenerationSpeed()} tok/s)")
+        Log.d(TAG, "${getActiveBrainLabel()} generated $generatedTokens tokens (${model.getResponseGenerationSpeed()} tok/s)")
         return@withLock cleaned
     }
 
@@ -294,17 +341,18 @@ class Gemma3Engine private constructor(private val context: Context) {
      */
     suspend fun diagnoseHealth(): ModelHealthReport = withContext(Dispatchers.IO) {
         val f = modelFile
+        val label = getActiveBrainLabel()
         val exists = isInstalled()
         val size = if (f.exists()) f.length() else 0L
         if (!exists) {
             return@withContext ModelHealthReport(
-                modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                modelName = "$label (GGUF / llama.cpp)",
                 filePath = f.absolutePath,
                 fileSizeBytes = size,
                 fileFound = false,
                 loadPassed = false,
                 isNeuralInference = false,
-                errorMessage = "Model missing or incomplete (<1 MB). Download gemma3_270m from Settings/Profile.",
+                errorMessage = "Model missing or incomplete (<1 MB). Download Gemma 3 270M or Qwen 2.5 0.5B from Settings/Profile.",
                 latencyMs = 0L,
                 sampleOutput = ""
             )
@@ -314,7 +362,7 @@ class Gemma3Engine private constructor(private val context: Context) {
         val loaded = ensureLoaded()
         if (!loaded) {
             return@withContext ModelHealthReport(
-                modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                modelName = "$label (GGUF / llama.cpp)",
                 filePath = f.absolutePath,
                 fileSizeBytes = size,
                 fileFound = true,
@@ -332,7 +380,7 @@ class Gemma3Engine private constructor(private val context: Context) {
             val speed = try { smolLm?.getResponseGenerationSpeed() ?: 0f } catch (_: Throwable) { 0f }
             if (output.isBlank()) {
                 ModelHealthReport(
-                    modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                    modelName = "$label (GGUF / llama.cpp)",
                     filePath = f.absolutePath,
                     fileSizeBytes = size,
                     fileFound = true,
@@ -345,7 +393,7 @@ class Gemma3Engine private constructor(private val context: Context) {
             } else {
                 val speedNote = if (speed > 0f) String.format(java.util.Locale.US, " [%.1f tok/s]", speed) else ""
                 ModelHealthReport(
-                    modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                    modelName = "$label (GGUF / llama.cpp)",
                     filePath = f.absolutePath,
                     fileSizeBytes = size,
                     fileFound = true,
@@ -358,7 +406,7 @@ class Gemma3Engine private constructor(private val context: Context) {
             }
         } catch (t: Throwable) {
             ModelHealthReport(
-                modelName = "Gemma 3 270M (GGUF / llama.cpp)",
+                modelName = "$label (GGUF / llama.cpp)",
                 filePath = f.absolutePath,
                 fileSizeBytes = size,
                 fileFound = true,

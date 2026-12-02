@@ -312,7 +312,7 @@ object DexterCapabilityMatrix {
                     fieldSchemas = listOf(
                         FieldSchema("amount_ml", listOf("amountMl", "amount", "ml"), "integer", requiredOnCreate = true, description = "Water intake in ml")
                     ),
-                    aliases = listOf("hydration", "hydration log", "hydration logs", "water", "water log", "water logs", "water intake")
+                    aliases = listOf("hydration", "hydration log", "hydration logs", "water", "water log", "water logs", "water intake", "cup of water", "cups of water", "glass of water", "glasses of water", "bottle of water", "bottles of water")
                 ),
                 SubTableSpec(
                     tableName = "wellbeing_sleep",
@@ -816,8 +816,9 @@ object DexterCapabilityMatrix {
 
     /**
      * Parses a Gemma 3 scoped JSON contract response into a strongly typed [StructuredMatrixCommand].
+     * When [originalUtterance] is supplied, automatically resolves sub-tables and backfills empty/missing slots.
      */
-    fun parseStructuredContractJson(rawModelOutput: String): StructuredMatrixCommand? {
+    fun parseStructuredContractJson(rawModelOutput: String, originalUtterance: String? = null): StructuredMatrixCommand? {
         val cleaned = rawModelOutput
             .replace("```json", "")
             .replace("```", "")
@@ -855,15 +856,181 @@ object DexterCapabilityMatrix {
                     }
                 }
             }
-            StructuredMatrixCommand(
+            val rawCmd = StructuredMatrixCommand(
                 segment = segId,
                 op = op,
                 targetQuery = targetQuery,
                 fields = fieldsMap,
                 tableName = resolved.subTable?.tableName
             )
+            if (!originalUtterance.isNullOrBlank()) {
+                backfillMatrixAction(
+                    utterance = originalUtterance,
+                    segmentId = rawCmd.segment,
+                    op = rawCmd.op,
+                    tableName = rawCmd.tableName,
+                    targetQuery = rawCmd.targetQuery,
+                    rawFields = rawCmd.fields
+                )
+            } else {
+                rawCmd
+            }
         } catch (_: Exception) {
             null
         }
+    }
+
+    /**
+     * Resolves exact sub-table and deterministically backfills missing fields when a neural tier
+     * (such as Gemma 3 270M or Needle 3) returns a valid `segment` / `op` with missing `table`
+     * or empty `fields={}` (e.g. `{"segment":9,"op":"CREATE","fields":{}}` for "I had 1 cup of water").
+     */
+    fun backfillMatrixAction(
+        utterance: String,
+        segmentId: Int,
+        op: SegmentOp,
+        tableName: String? = null,
+        targetQuery: String? = null,
+        rawFields: Map<String, Any?> = emptyMap()
+    ): StructuredMatrixCommand {
+        val normText = DexterIntentRouter.normalizeSpokenText(utterance).ifBlank { utterance.trim() }
+        val textTarget = resolveTargetFromText(normText)
+        val resolvedTarget = if (tableName.isNullOrBlank() && textTarget != null && (textTarget.segment.segmentId == segmentId || rawFields.isEmpty())) {
+            textTarget
+        } else {
+            resolveTarget(segmentId, tableName, normText) ?: textTarget ?: resolveTarget(segmentId)
+        }
+        val finalSegId = resolvedTarget?.segment?.segmentId ?: segmentId
+        val finalTable = resolvedTarget?.subTable?.tableName ?: tableName
+        val filledFields = rawFields.toMutableMap()
+
+        if (resolvedTarget != null && (op == SegmentOp.CREATE || op == SegmentOp.UPDATE)) {
+            when (resolvedTarget.tableName) {
+                "wellbeing_hydration" -> {
+                    if (!filledFields.containsKey("amount_ml") && !filledFields.containsKey("amountMl")) {
+                        val directHydration = DexterIntentRouter.extractHydration(normText)
+                        val amountMl = directHydration?.amountMl ?: run {
+                            val m = java.util.regex.Pattern.compile(
+                                "(\\d+|a|an)?\\s*(cup|cups|glass|glasses|mug|mugs|bottle|bottles|ml|milliliters?|liters?|l)\\b",
+                                java.util.regex.Pattern.CASE_INSENSITIVE
+                            ).matcher(normText)
+                            if (m.find()) {
+                                val rawN = m.group(1)?.lowercase()
+                                val n = when (rawN) {
+                                    null, "", "a", "an" -> 1.0
+                                    else -> rawN.toDoubleOrNull() ?: 1.0
+                                }
+                                when (m.group(2)?.lowercase() ?: "cup") {
+                                    "bottle", "bottles" -> (n * 500).toInt()
+                                    "liter", "liters", "l" -> (n * 1000).toInt()
+                                    "ml", "milliliter", "milliliters" -> n.toInt()
+                                    else -> (n * 250).toInt()
+                                }
+                            } else 250
+                        }
+                        filledFields["amount_ml"] = amountMl
+                    }
+                }
+                "wellbeing_sleep" -> {
+                    DexterIntentRouter.extractSleep(normText)?.let { s ->
+                        filledFields.putIfAbsent("bedtime", s.bedtime)
+                        filledFields.putIfAbsent("waketime", s.waketime)
+                        filledFields.putIfAbsent("duration_text", s.durationText)
+                        filledFields.putIfAbsent("quality_label", s.qualityLabel)
+                    }
+                }
+                "wellbeing_mood" -> {
+                    if (!filledFields.containsKey("mood")) {
+                        DexterIntentRouter.extractMood(normText)?.let { m ->
+                            filledFields["mood"] = m.mood
+                            filledFields.putIfAbsent("energy_level", m.energyLevel)
+                        }
+                    }
+                }
+                "projects" -> {
+                    if (!filledFields.containsKey("deadline")) {
+                        val dm = java.util.regex.Pattern.compile("deadline\\s+(?:of|to|for|as|is)\\s+(.+)$", java.util.regex.Pattern.CASE_INSENSITIVE).matcher(normText)
+                        if (dm.find()) {
+                            dm.group(1)?.trim()?.takeIf { it.isNotBlank() }?.let { filledFields["deadline"] = it }
+                        }
+                    }
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("name") && !targetQuery.isNullOrBlank()) {
+                        filledFields["name"] = targetQuery
+                    }
+                }
+                "tasks" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("title")) {
+                        val candidateTitle = targetQuery?.takeIf { it.isNotBlank() } ?: normText
+                        if (candidateTitle.isNotBlank()) {
+                            filledFields["title"] = candidateTitle.replaceFirstChar { it.uppercase() }
+                        }
+                    }
+                    if (!filledFields.containsKey("priority")) {
+                        val low = normText.lowercase()
+                        when {
+                            low.contains("critical") || low.contains("asap") -> filledFields["priority"] = "CRITICAL"
+                            low.contains("urgent") || low.contains("high priority") -> filledFields["priority"] = "HIGH"
+                            low.contains("low priority") -> filledFields["priority"] = "LOW"
+                        }
+                    }
+                }
+                "finance_transactions" -> {
+                    if (op == SegmentOp.CREATE) {
+                        DexterIntentRouter.extractFinance(normText)?.let { f ->
+                            filledFields.putIfAbsent("amount_minor", f.amountMinor)
+                            filledFields.putIfAbsent("description", f.description)
+                            filledFields.putIfAbsent("category", f.category)
+                            filledFields.putIfAbsent("type", f.type)
+                        }
+                    }
+                }
+                "alarms" -> {
+                    if (op == SegmentOp.CREATE) {
+                        DexterIntentRouter.extractReminderPublic(normText)?.let { (lbl, ms) ->
+                            filledFields.putIfAbsent("label", lbl)
+                            filledFields.putIfAbsent("alarm_time", ms)
+                        }
+                    }
+                }
+                "goals" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("title")) {
+                        val g = DexterIntentRouter.extractGoal(normText)
+                        if (g != null) {
+                            filledFields["title"] = g.title
+                            filledFields.putIfAbsent("category", g.category)
+                        } else if (!targetQuery.isNullOrBlank()) {
+                            filledFields["title"] = targetQuery
+                        }
+                    }
+                }
+                else -> {
+                    if (op == SegmentOp.CREATE && filledFields.isEmpty() && !targetQuery.isNullOrBlank()) {
+                        val reqCol = resolvedTarget.fieldSchemas.firstOrNull { it.requiredOnCreate && it.type == "string" }?.columnName
+                            ?: resolvedTarget.displayColumn
+                        filledFields[reqCol] = targetQuery
+                    }
+                }
+            }
+        }
+
+        // Normalize all backfilled fields against the resolved table schema
+        val normalizedOut = mutableMapOf<String, Any?>()
+        for ((k, v) in filledFields) {
+            if (v == null) continue
+            val norm = normalizeFieldValue(finalSegId, k, v, resolvedTarget?.tableName)
+            if (norm != null) {
+                normalizedOut[norm.first] = norm.second
+            } else {
+                normalizedOut[k] = v
+            }
+        }
+
+        return StructuredMatrixCommand(
+            segment = finalSegId,
+            op = op,
+            targetQuery = targetQuery,
+            fields = normalizedOut,
+            tableName = finalTable
+        )
     }
 }

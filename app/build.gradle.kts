@@ -23,7 +23,10 @@ android {
 
     packaging {
         jniLibs {
-            useLegacyPackaging = false
+            // AGP 8+ requires useLegacyPackaging = true (sets extractNativeLibs="true" cleanly)
+            // so jniLibs/arm64-v8a/libneedle3.so extracts into applicationInfo.nativeLibraryDir
+            // for direct ProcessBuilder execution across Android 8.1 through Android 16+.
+            useLegacyPackaging = true
         }
         resources {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"

@@ -54,13 +54,12 @@ class ModelManagerDialog(
         container.removeAllViews()
 
         val models = downloadManager.verifyAllModelsOnDisk()
-        val hasLaya = layaEngine.hasPhysicalModel()
-        val layaFile = layaEngine.getModelFile()
-        val needleFile = downloadManager.needleTargetFile
-        val hasNeedle = ModelDownloadManager.isValidDiskModelFile(needleFile)
+        val hasNeedle = ModelDownloadManager.isValidDiskModelFile(downloadManager.needleTargetFile)
+        val hasActiveGguf = ModelDownloadManager.isValidDiskModelFile(downloadManager.getActiveConversationalFile())
+        val activeBrainId = downloadManager.getActiveConversationalModelId()
 
         // 1. Architecture Status Header
-        container.addView(createStatusCard(hasLaya, hasNeedle, layaFile.length(), needleFile.length()))
+        container.addView(createStatusCard(hasNeedle, hasActiveGguf, activeBrainId))
 
         // 2. Section: Available Models
         val sectionTitle = TextView(context).apply {
@@ -97,7 +96,7 @@ class ModelManagerDialog(
         container.addView(createGuideCard())
     }
 
-    private fun createStatusCard(hasLaya: Boolean, hasNeedle: Boolean, layaBytes: Long, needleBytes: Long): View {
+    private fun createStatusCard(hasNeedle: Boolean, hasActiveGguf: Boolean, activeBrainId: String): View {
         val layout = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
             val pad = (12 * context.resources.displayMetrics.density).toInt()
@@ -105,24 +104,30 @@ class ModelManagerDialog(
             setBackgroundColor(0xFF1E2638.toInt())
         }
 
+        val brainLabel = if (activeBrainId == ModelDownloadManager.MODEL_QWEN25_05B) {
+            "Qwen 2.5 0.5B (Smart Jarvis)"
+        } else {
+            "Gemma 3 270M (Lite / Fast)"
+        }
+
         val title = TextView(context).apply {
             val tierText = when {
-                hasLaya && hasNeedle -> "🟢 Dual-Engine Full AI (Tier 2 ONNX + Tier 3 Needle)"
-                hasLaya -> "🟢 Tier 2 (Laya ModernBERT ONNX Active)"
-                hasNeedle -> "🟡 Tier 1 + Needle 3 Background Daemon Active"
-                else -> "🟡 Tier 1 (Deterministic Fast-Path & Calibrated Fallback)"
+                hasNeedle && hasActiveGguf -> "🟢 Full Jarvis Offline Stack (Needle 3 + $brainLabel)"
+                hasActiveGguf -> "🟢 Conversational Jarvis Active ($brainLabel)"
+                hasNeedle -> "🟢 Needle 3 Tool-Caller Active (71 MB RAM)"
+                else -> "🟡 Fast-Path Router & Calibrated Fallback Active"
             }
             text = tierText
             textSize = 14f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(if (hasLaya) 0xFF69F0AE.toInt() else 0xFFFFD54F.toInt())
+            setTextColor(if (hasNeedle || hasActiveGguf) 0xFF69F0AE.toInt() else 0xFFFFD54F.toInt())
         }
         layout.addView(title)
 
         val desc = TextView(context).apply {
-            val layaStatus = if (hasLaya) "Preloaded & Active" else "Calibrated Heuristic Active"
-            val needleStatus = if (hasNeedle) "Preloaded & Active" else "Deterministic Generator Active"
-            text = "• Laya ONNX Engine: $layaStatus\n• Needle 3 Background Daemon: $needleStatus\n• Google Research Harness²: Active (Propose → Probe → Compose)\n• Offline Privacy: 100% Local (0 KB telemetry)"
+            val needleStatus = if (hasNeedle) "Active (libneedle3.so jniLibs)" else "Not downloaded (optional tool-caller)"
+            val ggufStatus = if (hasActiveGguf) "Loaded on demand ($brainLabel)" else "Fallback templates active"
+            text = "• Needle 3 Tool-Caller: $needleStatus\n• Conversational GGUF: $ggufStatus\n• Harness² + Scoped RAG: Active (Working Memory + 2-min Undo)\n• Offline Privacy: 100% Local (0 KB telemetry)"
             textSize = 12f
             setPadding(0, 8, 0, 0)
             setTextColor(0xFFCFD8DC.toInt())
@@ -194,7 +199,33 @@ class ModelManagerDialog(
         }
         val anyDownloading = downloadManager.isDownloadInProgress()
 
+        val isConversationalBrain = model.id == ModelDownloadManager.MODEL_GEMMA3_270M ||
+            model.id == ModelDownloadManager.MODEL_QWEN25_05B
+        val isSelectedBrain = isConversationalBrain &&
+            downloadManager.getActiveConversationalModelId() == model.id
+
         if (model.isInstalled) {
+            if (isConversationalBrain) {
+                val selectBtn = Button(context).apply {
+                    text = if (isSelectedBrain) "★ Active Brain" else "★ Use This Brain"
+                    textSize = 12f
+                    isEnabled = !isSelectedBrain && !anyDownloading
+                    setOnClickListener {
+                        downloadManager.setActiveConversationalModelId(model.id)
+                        Toast.makeText(context, "Active Jarvis brain switched to ${model.name}", Toast.LENGTH_SHORT).show()
+                        refresh()
+                        onModelChanged()
+                    }
+                }
+                val selParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    rightMargin = (8 * context.resources.displayMetrics.density).toInt()
+                }
+                actionLayout.addView(selectBtn, selParams)
+            }
+
             val redownloadBtn = Button(context).apply {
                 text = if (downloadManager.isDownloadInProgress(model.id)) "⏳ Downloading..." else "↻ Re-download"
                 textSize = 12f

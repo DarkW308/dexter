@@ -45,6 +45,10 @@ class ModelDownloadManager private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "ModelDownloadManager"
+        const val PREFS_NAME = "dexter_model_prefs"
+        const val KEY_ACTIVE_CONVERSATIONAL_MODEL = "active_conversational_gguf"
+        const val MODEL_GEMMA3_270M = "gemma3_270m"
+        const val MODEL_QWEN25_05B = "qwen25_05b"
         const val MIN_VALID_MODEL_BYTES = 1024L * 1024L
         const val MIN_VALID_TOKENIZER_BYTES = 10L * 1024L
 
@@ -94,6 +98,9 @@ class ModelDownloadManager private constructor(private val context: Context) {
     val gemmaTargetFile: File
         get() = File(context.filesDir, "models/gemma3_270m_q4.gguf")
 
+    val qwenTargetFile: File
+        get() = File(context.filesDir, "models/qwen2.5-0.5b-instruct-q4_k_m.gguf")
+
     val layaTargetFile: File
         get() = File(context.filesDir, "models/laya_int8.onnx")
 
@@ -102,6 +109,38 @@ class ModelDownloadManager private constructor(private val context: Context) {
 
     val needleTargetFile: File
         get() = File(context.filesDir, "needle/needle3.cact")
+
+    private val prefs by lazy {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+    }
+
+    fun getActiveConversationalModelId(): String {
+        val saved = prefs.getString(KEY_ACTIVE_CONVERSATIONAL_MODEL, MODEL_GEMMA3_270M) ?: MODEL_GEMMA3_270M
+        return if (saved == MODEL_QWEN25_05B) MODEL_QWEN25_05B else MODEL_GEMMA3_270M
+    }
+
+    fun setActiveConversationalModelId(modelId: String) {
+        val canonical = if (modelId == MODEL_QWEN25_05B) MODEL_QWEN25_05B else MODEL_GEMMA3_270M
+        prefs.edit().putString(KEY_ACTIVE_CONVERSATIONAL_MODEL, canonical).apply()
+        Gemma3Engine.getInstance(context).unloadSession()
+    }
+
+    /**
+     * Resolves the active conversational GGUF file on disk, honoring the user's brain selector
+     * while seamlessly falling back if only the alternate GGUF preset is downloaded (>1 MB).
+     */
+    fun getActiveConversationalFile(): File {
+        val preferredId = getActiveConversationalModelId()
+        val preferredFile = if (preferredId == MODEL_QWEN25_05B) qwenTargetFile else gemmaTargetFile
+        if (isValidDiskModelFile(preferredFile, MIN_VALID_MODEL_BYTES)) {
+            return preferredFile
+        }
+        val alternateFile = if (preferredId == MODEL_QWEN25_05B) gemmaTargetFile else qwenTargetFile
+        if (isValidDiskModelFile(alternateFile, MIN_VALID_MODEL_BYTES)) {
+            return alternateFile
+        }
+        return preferredFile
+    }
 
     fun isDownloadInProgress(modelId: String? = null): Boolean {
         synchronized(inFlightDownloads) {
@@ -130,73 +169,89 @@ class ModelDownloadManager private constructor(private val context: Context) {
 
     fun getPresetModels(): List<ModelInfo> {
         val gemmaFile = gemmaTargetFile
+        val qwenFile = qwenTargetFile
         val layaFile = layaTargetFile
         val tokenizerFile = tokenizerTargetFile
         val needleFile = needleTargetFile
 
         // Verification checks: >1 MB for binary weights, >10 KB for tokenizer.json
         val gemmaInstalled = isValidDiskModelFile(gemmaFile, MIN_VALID_MODEL_BYTES)
+        val qwenInstalled = isValidDiskModelFile(qwenFile, MIN_VALID_MODEL_BYTES)
         val layaInstalled = isValidDiskModelFile(layaFile, MIN_VALID_MODEL_BYTES)
         val tokenizerInstalled = isValidDiskModelFile(tokenizerFile, MIN_VALID_TOKENIZER_BYTES)
         val needleInstalled = isValidDiskModelFile(needleFile, MIN_VALID_MODEL_BYTES)
 
         val gemmaSize = if (gemmaInstalled) gemmaFile.length() else 0L
+        val qwenSize = if (qwenInstalled) qwenFile.length() else 0L
         val layaSize = if (layaInstalled) layaFile.length() else 0L
         val tokenizerSize = if (tokenizerInstalled) tokenizerFile.length() else 0L
         val needleSize = if (needleInstalled) needleFile.length() else 0L
 
         return listOf(
             ModelInfo(
-                id = "gemma3_270m",
-                name = "Gemma 3 270M-IT (Q4_K_M GGUF)",
+                id = MODEL_GEMMA3_270M,
+                name = "Gemma 3 270M-IT (Lite / Fast)",
                 repoId = "unsloth/gemma-3-270m-it-GGUF",
                 downloadUrl = "https://huggingface.co/unsloth/gemma-3-270m-it-GGUF/resolve/main/gemma-3-270m-it-Q4_K_M.gguf",
                 format = "GGUF INT4",
                 targetFile = gemmaFile,
                 estimatedSizeMb = 241.0,
-                role = "Conversational Natural Language & Scoped Schema Extractor",
-                compatibilityNote = "Generative brain · SmolLM llama.cpp JNI · ~250 MB RAM",
+                role = "Lite / Fast Conversational Brain (Vivo V11 & 4–6 GB RAM)",
+                compatibilityNote = "SmolLM llama.cpp JNI · Low RAM footprint · Token streaming",
                 isInstalled = gemmaInstalled,
                 installedSizeBytes = gemmaSize
             ),
             ModelInfo(
-                id = "laya",
-                name = "Laya (ModernBERT INT8)",
-                repoId = "techtheist/laya-onnx",
-                downloadUrl = "https://huggingface.co/techtheist/laya-onnx/resolve/main/en/model_int8.onnx",
-                format = "ONNX INT8",
-                targetFile = layaFile,
-                estimatedSizeMb = 554.0,
-                role = "Fast Decision & Slot-Filling Classifier (ONNX Runtime)",
-                compatibilityNote = "Sub-30ms intent parsing · ORT 1.20.0 · Zero-copy mmap",
-                isInstalled = layaInstalled,
-                installedSizeBytes = layaSize
-            ),
-            ModelInfo(
-                id = "tokenizer",
-                name = "Laya Shared Tokenizer (tokenizer.json)",
-                repoId = "techtheist/laya-onnx",
-                downloadUrl = "https://huggingface.co/techtheist/laya-onnx/resolve/main/en/tokenizer.json",
-                format = "HF JSON",
-                targetFile = tokenizerFile,
-                estimatedSizeMb = 3.7,
-                role = "WordPiece / BPE Vocabulary for Laya & Needle 3",
-                compatibilityNote = "Bundled locally & verified on disk (> 10 KB)",
-                isInstalled = tokenizerInstalled,
-                installedSizeBytes = tokenizerSize
+                id = MODEL_QWEN25_05B,
+                name = "Qwen 2.5 0.5B Instruct (Smart Jarvis)",
+                repoId = "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+                downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                format = "GGUF Q4_K_M",
+                targetFile = qwenFile,
+                estimatedSizeMb = 398.0,
+                role = "Smart Jarvis Conversational Brain (Moto & 6–8 GB+ RAM)",
+                compatibilityNote = "SmolLM llama.cpp JNI · Higher instruction IQ · Token streaming",
+                isInstalled = qwenInstalled,
+                installedSizeBytes = qwenSize
             ),
             ModelInfo(
                 id = "needle3",
-                name = "Needle 3 (121M Cactus)",
+                name = "Needle 3 (121M Cactus · Primary Tool-Caller)",
                 repoId = "Cactus-Compute/needle3",
                 downloadUrl = "https://huggingface.co/Cactus-Compute/needle3/resolve/main/needle3.cact",
                 format = "Cactus LSAN",
                 targetFile = needleFile,
                 estimatedSizeMb = 33.8,
-                role = "Tool-Calling & Multi-Step Planning",
-                compatibilityNote = "Native AArch64 CLI/HTTP worker + deterministic fallback",
+                role = "Primary Neural Tool-Caller & Function Router (~71 MB RAM)",
+                compatibilityNote = "Native AArch64 libneedle3.so (jniLibs) + scoped segments",
                 isInstalled = needleInstalled,
                 installedSizeBytes = needleSize
+            ),
+            ModelInfo(
+                id = "laya",
+                name = "Laya ModernBERT INT8 (Optional / Legacy)",
+                repoId = "techtheist/laya-onnx",
+                downloadUrl = "https://huggingface.co/techtheist/laya-onnx/resolve/main/en/model_int8.onnx",
+                format = "ONNX INT8",
+                targetFile = layaFile,
+                estimatedSizeMb = 554.0,
+                role = "Optional Legacy Intent Classifier (Not required for voice path)",
+                compatibilityNote = "Retired from critical path · Download only for Voice Lab benchmarks",
+                isInstalled = layaInstalled,
+                installedSizeBytes = layaSize
+            ),
+            ModelInfo(
+                id = "tokenizer",
+                name = "Laya Shared Tokenizer (Optional / Legacy)",
+                repoId = "techtheist/laya-onnx",
+                downloadUrl = "https://huggingface.co/techtheist/laya-onnx/resolve/main/en/tokenizer.json",
+                format = "HF JSON",
+                targetFile = tokenizerFile,
+                estimatedSizeMb = 3.7,
+                role = "Optional Vocabulary for Legacy Laya & ONNX Embedder",
+                compatibilityNote = "Bundled locally & verified on disk (> 10 KB)",
+                isInstalled = tokenizerInstalled,
+                installedSizeBytes = tokenizerSize
             )
         )
     }
@@ -333,9 +388,11 @@ class ModelDownloadManager private constructor(private val context: Context) {
                         targetFile.setExecutable(true, false)
                     }
 
-                    // If Laya ONNX, reload session
+                    // If Laya ONNX, reload session; if conversational GGUF, activate or reload
                     if (modelId == "laya") {
                         LayaEngine.getInstance(context).reload()
+                    } else if (modelId == MODEL_GEMMA3_270M || modelId == MODEL_QWEN25_05B) {
+                        setActiveConversationalModelId(modelId)
                     }
 
                     val successMsg = "Successfully installed ${model?.name ?: modelId} (${targetFile.length() / (1024 * 1024)} MB). Active offline."
@@ -392,7 +449,7 @@ class ModelDownloadManager private constructor(private val context: Context) {
             val deleted = model.targetFile.delete()
             if (modelId == "laya") {
                 LayaEngine.getInstance(context).reload()
-            } else if (modelId == "gemma3_270m") {
+            } else if (modelId == MODEL_GEMMA3_270M || modelId == MODEL_QWEN25_05B) {
                 Gemma3Engine.getInstance(context).unloadSession()
             }
             return deleted

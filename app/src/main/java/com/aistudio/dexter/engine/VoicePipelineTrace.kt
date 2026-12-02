@@ -55,15 +55,22 @@ data class VoiceExecutionTrace(
     val summaryText: String,
     val latencyMs: Long,
     val timestampMs: Long = System.currentTimeMillis(),
-    val isFlagged: Boolean = false
+    val isFlagged: Boolean = false,
+    val tierHistory: List<String> = emptyList(),
+    val activeEntitySummary: String = "none",
+    val pendingSlotSummary: String = "none"
 ) {
     fun formatReport(): String {
         val slotsStr = if (extractedSlots.isEmpty()) "{}" else extractedSlots.entries.joinToString(", ", "{", "}") { "${it.key}=${it.value}" }
+        val historyStr = if (tierHistory.isEmpty()) tierUsed else tierHistory.joinToString(" | ")
         return buildString {
             append("=== DEXTER VOICE TRACE ===\n")
             append("Raw Transcript: \"$rawTranscript\"\n")
             append("Normalized:     \"$normalizedText\"\n")
             append("Tier Used:      $tierUsed\n")
+            append("Tier History:   $historyStr\n")
+            append("Active Entity:  $activeEntitySummary\n")
+            append("Pending Slot:   $pendingSlotSummary\n")
             append("Matched Rule:   $matchedRuleOrModel\n")
             append("Final Intent:   $finalIntent\n")
             append("Extracted Slots:$slotsStr\n")

@@ -98,10 +98,10 @@ jobs:
           body: |
             ### Dexter Fully Offline On-Device AI Build ${{ github.run_number }}
             - **Direct Download**: Download `app-debug.apk` directly below (signed with persistent debug keystore for seamless in-place updates).
-            - **Unified 16-Segment Architecture & Full CRUD**: Single source of truth (`DexterCapabilityMatrix`) across all 16 tables + sub-tables (`project_milestones`, `wellbeing_sleep`, `wellbeing_hydration`), fuzzy entity matching, Attention Feed voice creation, and `undo_log` 5-second rollback across both matrix and legacy repository mutations.
-            - **Hardened Harness² & Intent Routing**: Precedence-safe NLU routing, explicit compound command splitting, canonical `DexterContractValidator` parameter coercion, voice `"undo"` support, and Tier 1 `MISSING_SLOT` guards (never falling back to silent Morning Briefing).
-            - **Model & Storage Verification**: `ModelDownloadManager` validates `>10 KB` for `tokenizer.json` and `>1 MB` for `.gguf`/`.onnx`/`.cact` weights, prevents duplicate downloads with a mutex, and keeps Needle `tools.json` byte-synced with `DexterCapabilityMatrix`.
-            - **Verification**: `134 / 134` JVM unit tests passing (`DexterCapabilityMatrixTest` + `DexterArchitectureDiagnosticTest` + regression suites).
+            - **Jarvis Memory & 2-Minute Undo**: `DexterWorkingMemory` tracks active entities (3-min TTL for `"make it high priority"` / `"delete that"`), pending slots (`"set an alarm"` → `"7 am"`), and recent turns; `undo_log` supports a 2-minute rollback window.
+            - **Scoped 16-Segment RAG & Dual Conversational GGUF**: `DexterRagRetriever` builds a <= 800-char memory/rules/top-3 record packet for `Gemma 3 270M` (Lite) or `Qwen 2.5 0.5B` (Smart Jarvis) with live token streaming, while direct CRUD runs straight into SQLite in <50ms.
+            - **Needle 3 `jniLibs` Packaging & Moto Voice Hardening**: `libneedle3.so` packaged in `jniLibs/arm64-v8a` for Android 8.1–16+, `LayaEngine` optional/legacy on disk, full per-tier `🐞 Flag` trace breadcrumbs, Gemma sub-table backfill, and ASR homophone matching across all 16 segments.
+            - **Verification**: `143 / 143` JVM unit tests passing across all suites (`VoiceRealWorldRegressionTest` 37/37 + `DexterArchitectureDiagnosticTest` 10/10 + `DexterCapabilityMatrixTest` 10/10).
           files: app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

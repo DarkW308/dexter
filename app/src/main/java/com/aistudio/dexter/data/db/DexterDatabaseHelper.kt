@@ -10,6 +10,7 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
     companion object {
         const val DATABASE_NAME = "dexter.db"
         const val DATABASE_VERSION = 5
+        const val UNDO_WINDOW_MS = 120_000L
         private const val TAG = "DexterDatabaseHelper"
 
         @Volatile
@@ -459,6 +460,7 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
                     Log.w(TAG, "Notice creating unique request_id index on $table: ${e.message}")
                 }
             }
+            ensureColumn(db, "voice_debug_log", "tier_history", "TEXT NOT NULL DEFAULT ''")
 
             // Infrastructure: FTS5 Virtual Tables & Synchronization Triggers
             try {
@@ -864,7 +866,7 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
                     put("action_type", "INSERT")
                     put("snapshot_json", snapshot.toString())
                     put("created_at", now)
-                    put("expires_at", now + 5000L) // 5-second undo window
+                    put("expires_at", now + UNDO_WINDOW_MS) // 2-minute undo window
                 }
                 db.insert("undo_log", null, undoValues)
             }
@@ -876,7 +878,7 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
     }
 
     /**
-     * Rolls back the most recent reversible action (or batch) within its 5-second expiration window.
+     * Rolls back the most recent reversible action (or batch) within its 2-minute expiration window.
      */
     fun rollbackLastAction(): Boolean {
         val db = writableDatabase
@@ -1002,13 +1004,13 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
             put("action_type", actionType)
             put("snapshot_json", snapshot.toString())
             put("created_at", now)
-            put("expires_at", now + 5000L)
+            put("expires_at", now + UNDO_WINDOW_MS)
         }
         db.insert("undo_log", null, undoValues)
     }
 
     /**
-     * Executes an UPDATE on matching rows while recording a 5-second undo_log pre-image.
+     * Executes an UPDATE on matching rows while recording a 2-minute undo_log pre-image.
      */
     fun updateWhereWithUndo(
         tableName: String,
@@ -1306,6 +1308,7 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
                 put("latency_ms", trace.latencyMs)
                 put("is_flagged", if (trace.isFlagged) 1 else 0)
                 put("timestamp_ms", trace.timestampMs)
+                put("tier_history", trace.tierHistory.joinToString(" | "))
             }
             db.insert("voice_debug_log", null, cv)
             db.execSQL("DELETE FROM voice_debug_log WHERE id NOT IN (SELECT id FROM voice_debug_log ORDER BY id DESC LIMIT 100)")

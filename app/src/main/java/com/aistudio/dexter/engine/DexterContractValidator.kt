@@ -110,6 +110,7 @@ object DexterContractValidator {
         "matrix_delete" to "MATRIX_DELETE",
         "undo_last_action" to "UNDO_LAST_ACTION",
         "undo" to "UNDO_LAST_ACTION",
+        "system_diagnostic_status" to "SYSTEM_DIAGNOSTIC_STATUS",
         "decompose_plan_async" to "DECOMPOSE_PLAN_ASYNC",
         "conversational_reasoning" to "CONVERSATIONAL_REASONING",
         "synthesize_reply" to "SYNTHESIZE_REPLY",

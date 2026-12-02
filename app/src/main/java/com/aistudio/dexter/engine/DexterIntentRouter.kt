@@ -266,6 +266,11 @@ object DexterIntentRouter {
             )
         }
 
+        // 2.05 System / Diagnostic Status Check
+        if (lower.contains(Regex("\\b(?:system\\s+update|system\\s+diagnostic|diagnostic\\s+update|system\\s+status|diagnostic\\s+status)\\b"))) {
+            return ParsedIntent("SYSTEM_DIAGNOSTIC_STATUS")
+        }
+
         // 2a. Generic 16-Segment COUNT queries ("how many tasks are pending", "count my goals", etc.)
         val matrixCount = extractMatrixCount(text, lower)
         if (matrixCount != null) {
@@ -292,7 +297,9 @@ object DexterIntentRouter {
 
         // 3b. Explicit Task Creation Precedence:
         // Commands starting explicitly with "create a [high priority] task...", "add task..." win over incidental nouns ("book", "reading", "call") in other segments.
-        if (lower.matches(Regex("^(?:create|add|ad|crate|new|make)\\s+(?:a\\s+|an\\s+|new\\s+)?(?:(?:high|urgent|critical|low|normal|important)\\s+(?:priority\\s+)?)?(?:task|to-?do|todo)\\b.*"))) {
+        if (lower.matches(Regex("^(?:create|add|ad|crate|new|make)\\s+(?:a\\s+|an\\s+|new\\s+)?(?:(?:high|urgent|critical|low|normal|important)\\s+(?:priority\\s+)?)?(?:task|to-?do|todo)\\b.*")) &&
+            !(lower.startsWith("make ") && extractMatrixUpdate(text, lower) != null)
+        ) {
             val explicitTask = extractTaskCreation(text)
             if (explicitTask != null) {
                 return ParsedIntent(
@@ -704,6 +711,13 @@ object DexterIntentRouter {
         ) {
             return ParsedIntent(
                 intent = "MISSING_SLOT",
+                parameters = mapOf(
+                    "incomplete_intent" to "CREATE_ALARM",
+                    "segment" to 6,
+                    "table" to "alarms",
+                    "missing_slot" to "alarm_time",
+                    "original_utterance" to text
+                ),
                 isNegationOrClarification = true,
                 confirmationPrompt = "Couldn't set alarm — what time should it ring?"
             )
@@ -717,6 +731,13 @@ object DexterIntentRouter {
         ) {
             return ParsedIntent(
                 intent = "MISSING_SLOT",
+                parameters = mapOf(
+                    "incomplete_intent" to "LOG_EXPENSE",
+                    "segment" to 3,
+                    "table" to "financial_records",
+                    "missing_slot" to "amount",
+                    "original_utterance" to text
+                ),
                 isNegationOrClarification = true,
                 confirmationPrompt = "Couldn't log expense — how much did you spend?"
             )
@@ -1684,8 +1705,9 @@ object DexterIntentRouter {
 
     private fun extractProjectDeadlineUpdate(text: String): Pair<String, String>? {
         val patterns = listOf(
-            "^(?:update|change|set)\\s+(?:the\\s+)?deadline\\s+(?:of|for)\\s+(?:project\\s+)?(.+?)\\s+to\\s+(.+)$",
-            "^(?:set deadline (?:for|of) project|change deadline (?:for|of) project|update deadline (?:for|of) project|set project)\\s+(.+?)\\s+(?:deadline to|to deadline|to)\\s+(.+)$",
+            "^(?:in\\s+|for\\s+)?project\\s+(.+?)\\s+(?:add|at|set|update|put|change)\\s+(?:a\\s+|the\\s+)?deadline\\s+(?:of|to|for|as|is)\\s+(.+)$",
+            "^(?:update|change|set)\\s+(?:the\\s+)?deadline\\s+(?:of|for)\\s+(?:project\\s+)?(.+?)\\s+(?:to|as|for)\\s+(.+)$",
+            "^(?:set deadline (?:for|of) project|change deadline (?:for|of) project|update deadline (?:for|of) project|set project)\\s+(.+?)\\s+(?:deadline to|to deadline|to|as)\\s+(.+)$",
             "^(?:project\\s+)?(.+?)\\s+deadline\\s+is\\s+(.+)$"
         )
         for (pat in patterns) {
@@ -1693,7 +1715,9 @@ object DexterIntentRouter {
             if (m.find()) {
                 val project = m.group(1)?.trim() ?: continue
                 val deadline = m.group(2)?.trim() ?: continue
-                return Pair(project, deadline)
+                if (project.isNotBlank() && deadline.isNotBlank()) {
+                    return Pair(project, deadline)
+                }
             }
         }
         return null
@@ -1827,17 +1851,32 @@ object DexterIntentRouter {
 
     fun extractHydration(text: String): HydrationMatch? {
         val trimmed = text.trim()
-        val glassPattern = Pattern.compile("^(?:drank|log|logged|drink|had)\\s+(\\d+)?\\s*(?:glass|glasses)\\s*(?:of\\s+)?water$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
-        if (glassPattern.find()) {
-            val count = glassPattern.group(1)?.toIntOrNull() ?: 1
-            return HydrationMatch(amountMl = count * 250)
+        val vesselPattern = Pattern.compile(
+            "^(?:i\\s+)?(?:just\\s+)?(?:drank|log|logged|drink|took|take|had)\\s+(?:(\\d+|a|an)\\s+)?(cup|cups|glass|glasses|mug|mugs|bottle|bottles)\\s*(?:of\\s+)?(?:water)?$",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(trimmed)
+        if (vesselPattern.find()) {
+            val rawCount = vesselPattern.group(1)?.lowercase()
+            val count = when (rawCount) {
+                null, "", "a", "an" -> 1
+                else -> rawCount.toIntOrNull() ?: 1
+            }
+            val unit = vesselPattern.group(2)?.lowercase() ?: "glass"
+            val perUnitMl = if (unit.startsWith("bottle")) 500 else 250
+            return HydrationMatch(amountMl = count * perUnitMl)
         }
-        val literPattern = Pattern.compile("^(?:drank|log|logged|drink|had)\\s+(\\d+(?:\\.\\d+)?)\\s*(?:liter|liters|l)\\s*(?:of\\s+)?water$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
+        val literPattern = Pattern.compile(
+            "^(?:i\\s+)?(?:just\\s+)?(?:drank|log|logged|drink|took|take|had)\\s+(\\d+(?:\\.\\d+)?)\\s*(?:liter|liters|l)\\s*(?:of\\s+)?water$",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(trimmed)
         if (literPattern.find()) {
             val liters = literPattern.group(1)?.toDoubleOrNull() ?: 1.0
             return HydrationMatch(amountMl = (liters * 1000).toInt())
         }
-        val mlPattern = Pattern.compile("^(?:drank|log|logged|drink|had)\\s+(\\d+)\\s*(?:ml|milliliters?)\\s*(?:of\\s+)?water$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
+        val mlPattern = Pattern.compile(
+            "^(?:i\\s+)?(?:just\\s+)?(?:drank|log|logged|drink|took|take|had)\\s+(\\d+)\\s*(?:ml|milliliters?)\\s*(?:of\\s+)?water$",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(trimmed)
         if (mlPattern.find()) {
             val ml = mlPattern.group(1)?.toIntOrNull() ?: 250
             return HydrationMatch(amountMl = ml)

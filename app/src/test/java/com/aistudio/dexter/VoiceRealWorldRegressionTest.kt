@@ -1,14 +1,26 @@
 package com.aistudio.dexter
 
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.ApplicationInfo
+import com.aistudio.dexter.data.db.DexterDatabaseHelper
+import com.aistudio.dexter.data.model.RuleItem
+import com.aistudio.dexter.engine.DexterCapabilityMatrix
 import com.aistudio.dexter.engine.DexterContractValidator
 import com.aistudio.dexter.engine.DexterIntentRouter
+import com.aistudio.dexter.engine.DexterRagRetriever
+import com.aistudio.dexter.engine.DexterWorkingMemory
 import com.aistudio.dexter.engine.Gemma3Engine
 import com.aistudio.dexter.engine.LayaEngine
+import com.aistudio.dexter.engine.ModelDownloadManager
 import com.aistudio.dexter.engine.ModelHealthReport
 import com.aistudio.dexter.engine.Needle3Engine
 import com.aistudio.dexter.engine.NeedleHttpClient
+import com.aistudio.dexter.engine.NeedleProcessManager
 import com.aistudio.dexter.engine.VoiceDebugTraceStore
 import com.aistudio.dexter.engine.VoiceExecutionTrace
+import java.io.File
+import java.nio.file.Files
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -32,6 +44,8 @@ class VoiceRealWorldRegressionTest {
         laya = LayaEngine.createForTesting()
         needle = Needle3Engine.createForTesting()
         VoiceDebugTraceStore.clear()
+        DexterWorkingMemory.clear()
+        DexterRagRetriever.invalidateRulesCache()
     }
 
     // ---------------------------------------------------------------
@@ -345,5 +359,237 @@ class VoiceRealWorldRegressionTest {
         )
         assertTrue(okReport.fileStatusLabel.startsWith("FOUND ("))
         assertEquals("PASS", okReport.loadStatusLabel)
+    }
+
+    // ---------------------------------------------------------------
+    // Live Moto Phone Flag Bug Traces (4 Real-World Regressions)
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `29 moto trace - I had one cup of water logs 250ml at Tier 1 and Gemma empty fields backfills hydration subtable`() {
+        val parsed = DexterIntentRouter.parse("I had one cup of water")
+        assertEquals("LOG_HYDRATION", parsed.intent)
+        assertEquals(250, parsed.parameters["amount_ml"])
+
+        // Also verify Gemma 3 fallback returning segment=9 with empty fields={} resolves wellbeing_hydration, never mood!
+        val gemmaCmd = DexterCapabilityMatrix.parseStructuredContractJson(
+            """{"segment": 9, "op": "CREATE", "fields": {}}""",
+            originalUtterance = "I had 1 cup of water"
+        )
+        assertNotNull(gemmaCmd)
+        assertEquals(9, gemmaCmd!!.segment)
+        assertEquals("wellbeing_hydration", gemmaCmd.tableName)
+        assertEquals(250L, (gemmaCmd.fields["amount_ml"] as? Number)?.toLong())
+
+        val validated = DexterContractValidator.parseAndValidateAction(
+            mapOf(
+                "intent" to "MATRIX_CREATE",
+                "parameters" to mapOf(
+                    "segment" to gemmaCmd.segment,
+                    "table" to gemmaCmd.tableName,
+                    "fields" to gemmaCmd.fields
+                )
+            )
+        )
+        assertEquals("MATRIX_CREATE", validated.intent)
+        assertEquals("wellbeing_hydration", validated.parameters["table"])
+    }
+
+    @Test
+    fun `30 moto trace - ASR homophone project deadline update extracts project and date cleanly`() {
+        val parsed = DexterIntentRouter.parse("in project land marketing analysis at a deadline of 1st November 2027")
+        assertEquals("UPDATE_PROJECT_DEADLINE", parsed.intent)
+        assertEquals("land marketing analysis", parsed.parameters["project_name"])
+        assertEquals("1st November 2027", parsed.parameters["deadline"])
+
+        // Confirm fuzzy matcher bridges ASR homophone "land marketing analysis" -> "Learn Marketing Analysis"
+        val score = DexterDatabaseHelper.scoreEntityCandidate("land marketing analysis", "Learn Marketing Analysis")
+        assertTrue("Expected fuzzy match score >= 0.45, got $score", score >= 0.45)
+    }
+
+    @Test
+    fun `31 moto trace - system update and diagnostic query routes to SYSTEM_DIAGNOSTIC_STATUS`() {
+        val parsed = DexterIntentRouter.parse("give me a system update system Diagnostic update")
+        assertEquals("SYSTEM_DIAGNOSTIC_STATUS", parsed.intent)
+        assertFalse(parsed.isNegationOrClarification)
+    }
+
+    @Test
+    fun `32 moto trace - VoiceExecutionTrace report preserves full per-tier breadcrumbs`() {
+        val trace = VoiceExecutionTrace(
+            rawTranscript = "I had 1 cup of water",
+            normalizedText = "I had 1 cup of water",
+            tierUsed = "TIER1_CLARIFY",
+            matchedRuleOrModel = "No matched action",
+            extractedSlots = emptyMap(),
+            validatorStatus = "EXECUTION_FAILED:ERROR",
+            finalIntent = "UNRECOGNIZED_COMMAND",
+            success = false,
+            summaryText = "Couldn't match an action.",
+            latencyMs = 7600L,
+            isFlagged = true,
+            tierHistory = listOf(
+                "T1 Router: MISS (3ms)",
+                "T2 Laya: SKIP (weights missing) (15ms)",
+                "T2.5 Needle: SKIP (needle3.cact not installed) (12ms)",
+                "T3 Gemma: PASS seg=9 raw=\"{\"segment\":9,\"op\":\"CREATE\",\"fields\":{}}\" (7540ms)"
+            )
+        )
+        val report = trace.formatReport()
+        assertTrue(report.contains("Tier History:"))
+        assertTrue(report.contains("T1 Router: MISS (3ms)"))
+        assertTrue(report.contains("T2 Laya: SKIP"))
+        assertTrue(report.contains("T2.5 Needle: SKIP"))
+        assertTrue(report.contains("T3 Gemma: PASS seg=9"))
+        assertTrue(report.contains("7540ms"))
+    }
+
+    // ---------------------------------------------------------------
+    // Jarvis Working Memory, Scoped RAG, 2-Min Undo & Dual GGUF Tests
+    // ---------------------------------------------------------------
+
+    @Test
+    fun `33 jarvis memory - pronoun follow-up updates lastActiveEntity cleanly`() {
+        val created = DexterIntentRouter.parse("create a task about reading book")
+        assertEquals("CREATE_TASK", created.intent)
+        val createdTitle = created.parameters["title"] as String
+
+        DexterWorkingMemory.recordActiveEntity(
+            segmentId = 1,
+            tableName = "tasks",
+            recordId = 42L,
+            displayTitle = createdTitle
+        )
+
+        val rewritten = DexterWorkingMemory.resolveReferentialPronouns("make it high priority")
+        assertEquals("make task Reading book high priority", rewritten)
+
+        val followUp = DexterIntentRouter.parse(rewritten)
+        assertEquals("MATRIX_UPDATE", followUp.intent)
+        assertEquals(1, followUp.parameters["segment"])
+        @Suppress("UNCHECKED_CAST")
+        val fields = followUp.parameters["fields"] as Map<String, Any?>
+        assertEquals("HIGH", fields["priority"])
+        val resolvedTarget = DexterDatabaseHelper.extractEntityQueryTokens(followUp.parameters["target_query"] as String)
+            .joinToString(" ")
+        assertEquals("reading book", resolvedTarget)
+    }
+
+    @Test
+    fun `34 jarvis memory - pending slot state completes alarm and expense follow-ups`() {
+        // Alarm pending slot: "set an alarm" -> "7 am"
+        val incompleteAlarm = DexterIntentRouter.parse("set an alarm")
+        assertEquals("MISSING_SLOT", incompleteAlarm.intent)
+        DexterWorkingMemory.setPendingSlot(
+            DexterWorkingMemory.PendingSlotState(
+                incompleteIntent = incompleteAlarm.parameters["incomplete_intent"] as? String ?: "CREATE_ALARM",
+                segmentId = 6,
+                tableName = "alarms",
+                missingSlotName = incompleteAlarm.parameters["missing_slot"] as? String ?: "alarm_time",
+                promptText = incompleteAlarm.confirmationPrompt ?: "",
+                originalUtterance = incompleteAlarm.parameters["original_utterance"] as? String ?: "set an alarm"
+            )
+        )
+        val mergedAlarm = DexterWorkingMemory.tryCompletePendingSlot("7 am")
+        assertNotNull("Expected merged alarm command", mergedAlarm)
+        val parsedAlarm = DexterIntentRouter.parse(mergedAlarm!!)
+        assertEquals("CREATE_ALARM", parsedAlarm.intent)
+
+        // Expense pending slot: "spent on coffee" -> "50 rupees"
+        val incompleteExpense = DexterIntentRouter.parse("spent on coffee")
+        assertEquals("MISSING_SLOT", incompleteExpense.intent)
+        DexterWorkingMemory.setPendingSlot(
+            DexterWorkingMemory.PendingSlotState(
+                incompleteIntent = incompleteExpense.parameters["incomplete_intent"] as? String ?: "LOG_EXPENSE",
+                segmentId = 3,
+                tableName = "financial_records",
+                missingSlotName = incompleteExpense.parameters["missing_slot"] as? String ?: "amount",
+                promptText = incompleteExpense.confirmationPrompt ?: "",
+                originalUtterance = incompleteExpense.parameters["original_utterance"] as? String ?: "spent on coffee"
+            )
+        )
+        val mergedExpense = DexterWorkingMemory.tryCompletePendingSlot("50 rupees")
+        assertNotNull("Expected merged expense command", mergedExpense)
+        val parsedExpense = DexterIntentRouter.parse(mergedExpense!!)
+        assertEquals("LOG_EXPENSE", parsedExpense.intent)
+        assertEquals(50.0, (parsedExpense.parameters["amountRupees"] as Number).toDouble(), 0.01)
+        assertTrue((parsedExpense.parameters["description"] as String).contains("coffee", ignoreCase = true))
+    }
+
+    @Test
+    fun `35 scoped rag - packet stays under 800 chars with Seg 15 rules and top 3 records`() {
+        val candidates = DexterCapabilityMatrix.findCandidateSegments("status of reading book task", maxCount = 2)
+        val mockRows = listOf(
+            mapOf("id" to 10L, "title" to "Reading book", "status" to "PENDING", "priority" to "HIGH"),
+            mapOf("id" to 11L, "title" to "Book flight", "status" to "PENDING", "priority" to "NORMAL"),
+            mapOf("id" to 12L, "title" to "Clean desk", "status" to "COMPLETED", "priority" to "LOW"),
+            mapOf("id" to 13L, "title" to "Buy milk", "status" to "PENDING", "priority" to "NORMAL"),
+            mapOf("id" to 14L, "title" to "Review Q4 goals", "status" to "PENDING", "priority" to "HIGH")
+        )
+        val top3 = DexterRagRetriever.scoreCandidateRows("status of reading book task", candidates) { segId, _ ->
+            if (segId == 1) mockRows else emptyList()
+        }
+        assertEquals(3, top3.size)
+        assertTrue("Expected top match 'Reading book', got ${top3.first().line}", top3.first().line.contains("Reading book"))
+
+        val rulesLine = DexterRagRetriever.formatRulesSummary(
+            listOf(
+                RuleItem(1L, "Never expose database abroad", "Strict", isEnabled = true),
+                RuleItem(2L, "Respond in crisp Jarvis sentences", "Warn", isEnabled = true)
+            )
+        )
+        val packet = DexterRagRetriever.assembleBudgetedPacket(
+            identityLine = "Dexter (100% offline Jarvis). Status: active.",
+            rulesLine = rulesLine,
+            metricsLine = "Metrics: pending=4, spent=Rs150, water=500ml, alarms=1.",
+            recordLines = top3.map { it.line },
+            turnLines = (1..3).map { i -> "U: turn $i question -> D: crisp answer $i" }
+        )
+
+        assertTrue("RAG packet exceeded 800 chars (${packet.length})", packet.length <= DexterRagRetriever.MAX_PACKET_CHARS)
+        assertTrue("RAG packet missing Segment 15 rule", packet.contains("Never expose database abroad"))
+        assertTrue("RAG packet missing top record", packet.contains("Reading book"))
+    }
+
+    @Test
+    fun `36 undo window - database undo log expires at 120000ms 2 minutes`() {
+        assertEquals(120_000L, DexterDatabaseHelper.UNDO_WINDOW_MS)
+    }
+
+    @Test
+    fun `37 dual gguf and needle packaging - presets include Gemma and Qwen and jniLibs resolves libneedle3`() {
+        val tempRoot = Files.createTempDirectory("dexter_dual_gguf_test").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val nativeLibDir = File(tempRoot, "jniLibs/arm64-v8a").apply { mkdirs() }
+            val fakeNativeNeedle = File(nativeLibDir, "libneedle3.so").apply {
+                writeBytes(ByteArray(2048) { 0x7F })
+            }
+
+            val testCtx = object : ContextWrapper(null) {
+                private val appInfo = ApplicationInfo().apply {
+                    nativeLibraryDir = nativeLibDir.absolutePath
+                }
+
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = filesDir
+                override fun getApplicationInfo(): ApplicationInfo = appInfo
+            }
+
+            val presets = ModelDownloadManager.getInstance(testCtx).getPresetModels()
+            val gemmaPreset = presets.find { it.id == ModelDownloadManager.MODEL_GEMMA3_270M }
+            val qwenPreset = presets.find { it.id == ModelDownloadManager.MODEL_QWEN25_05B }
+            assertNotNull("Expected Gemma 3 270M preset", gemmaPreset)
+            assertNotNull("Expected Qwen 2.5 0.5B preset", qwenPreset)
+            assertTrue(qwenPreset!!.targetFile.name.contains("qwen2.5-0.5b", ignoreCase = true))
+
+            val pm = NeedleProcessManager(testCtx)
+            val resolved = pm.prepareBinary()
+            assertNotNull("Expected NeedleProcessManager to resolve libneedle3.so", resolved)
+            assertEquals(fakeNativeNeedle.absolutePath, resolved!!.absolutePath)
+            assertEquals(fakeNativeNeedle.absolutePath, pm.resolvedBinaryPath)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
     }
 }

@@ -342,8 +342,17 @@ class VoiceInteractionDialog(
             try {
                 val repository = (context.applicationContext as DexterApp).repository
                 val harnessEngine = Harness2Engine.getInstance(context, repository, actionExecutor)
+                val streamBuffer = StringBuilder()
                 val harnessResult = withContext(Dispatchers.IO) {
-                    harnessEngine.executeHarness(clean)
+                    harnessEngine.executeHarness(clean) { tokenPiece ->
+                        synchronized(streamBuffer) {
+                            streamBuffer.append(tokenPiece)
+                            val partial = streamBuffer.toString().trimStart()
+                            binding.root.post {
+                                binding.responseText.text = partial
+                            }
+                        }
+                    }
                 }
 
                 // Update ONNX Telemetry Badge
