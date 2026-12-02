@@ -1460,9 +1460,17 @@ class DexterActionExecutor(
                     )
                 } else {
                     val preview = rows.take(3).joinToString("; ") { row ->
-                        row[target.displayColumn]?.toString()?.ifBlank { null }
-                            ?: target.secondaryTextColumn?.let { row[it]?.toString() }
-                            ?: "#${row["id"]}"
+                        if (target.tableName == "finance_accounts") {
+                            val accName = row["name"]?.toString()?.ifBlank { "Account" } ?: "Account"
+                            val balMinor = (row["balance_minor"] as? Number)?.toLong() ?: 0L
+                            val curr = row["currency"]?.toString()?.ifBlank { "INR" } ?: "INR"
+                            val sym = if (curr.equals("INR", ignoreCase = true)) "₹" else "$curr "
+                            "$accName: $sym${formatAmount(balMinor / 100.0)}"
+                        } else {
+                            row[target.displayColumn]?.toString()?.ifBlank { null }
+                                ?: target.secondaryTextColumn?.let { row[it]?.toString() }
+                                ?: "#${row["id"]}"
+                        }
                     }
                     ActionResult(
                         success = true,

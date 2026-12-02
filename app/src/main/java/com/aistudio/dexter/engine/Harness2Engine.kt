@@ -702,14 +702,22 @@ class Harness2Engine(
 
         // 2. Track lastActiveEntity after successful CREATE / UPDATE / LIST / SEARCH
         val isEntityTrackable = finalIntent in setOf(
-            "CREATE_TASK", "COMPLETE_TASK_TITLE", "SEARCH_TASKS", "LIST_TASKS",
-            "LOG_EXPENSE", "LOG_TRANSACTION", "LOG_JOURNAL", "LIST_JOURNAL",
-            "CREATE_GOAL", "LIST_GOALS", "CREATE_PROJECT", "CREATE_MILESTONE",
-            "COMPLETE_MILESTONE", "UPDATE_PROJECT_DEADLINE", "LIST_PROJECTS", "GET_PROJECT_STATUS",
-            "CREATE_ALARM", "LIST_ALARMS", "CREATE_SCHEDULE_BLOCK", "CREATE_PERSON",
-            "LOG_INTERACTION", "LOG_HYDRATION", "LOG_SLEEP", "LOG_MOOD",
-            "CREATE_HABIT", "COMPLETE_HABIT", "SAVE_KNOWLEDGE", "CAPTURE_INTAKE",
-            "CREATE_RULE", "CREATE_ATTENTION",
+            "CREATE_TASK", "COMPLETE_TASK", "COMPLETE_TASK_TITLE", "USER_REPORT_TASK_COMPLETION",
+            "SEARCH_TASKS", "LIST_TASKS", "LIST_PENDING_TASKS", "LIST_COMPLETED_TASKS",
+            "LOG_EXPENSE", "LOG_TRANSACTION", "SUMMARIZE_EXPENSES",
+            "LOG_JOURNAL", "LIST_JOURNAL",
+            "CREATE_GOAL", "LIST_GOALS",
+            "CREATE_PROJECT", "CREATE_MILESTONE", "COMPLETE_MILESTONE", "UPDATE_PROJECT_DEADLINE", "LIST_PROJECTS", "GET_PROJECT_STATUS",
+            "CREATE_ALARM", "LIST_ALARMS", "ALARM_SNOOZE", "ALARM_DISMISS",
+            "CREATE_SCHEDULE_BLOCK", "LIST_SCHEDULE",
+            "CREATE_PERSON", "LOG_INTERACTION", "LIST_PEOPLE",
+            "LOG_HYDRATION", "GET_HYDRATION", "LOG_SLEEP", "LIST_SLEEP", "LOG_MOOD", "LIST_MOODS",
+            "CREATE_HABIT", "COMPLETE_HABIT", "LIST_HABITS",
+            "SAVE_KNOWLEDGE", "QUERY_KNOWLEDGE",
+            "CAPTURE_INTAKE", "LIST_INTAKE",
+            "CREATE_ATTENTION", "LIST_ATTENTION", "ACKNOWLEDGE_ATTENTION",
+            "CREATE_RULE", "LIST_RULES",
+            "LIST_AUDIT",
             "MATRIX_CREATE", "MATRIX_UPDATE", "MATRIX_LIST", "MATRIX_SEARCH"
         )
         if (result.success && isEntityTrackable && primaryAction != null) {
@@ -725,8 +733,20 @@ class Harness2Engine(
             val firstRow = (primaryResult?.data?.get("rows") as? List<Map<String, Any?>>)?.firstOrNull()
             val taskObj = primaryResult?.data?.get("task") as? com.aistudio.dexter.data.model.TaskItem
             val firstTask = (primaryResult?.data?.get("tasks") as? List<*>)?.firstOrNull() as? com.aistudio.dexter.data.model.TaskItem
-            val titleCandidate = taskObj?.title
+            val firstListItemTitle = listOf("goals", "projects", "alarms", "notes")
+                .firstNotNullOfOrNull { key ->
+                    val firstObj = (primaryResult?.data?.get(key) as? List<*>)?.firstOrNull()
+                    when (firstObj) {
+                        is com.aistudio.dexter.data.model.GoalItem -> firstObj.title
+                        is com.aistudio.dexter.data.model.ProjectItem -> firstObj.name
+                        is com.aistudio.dexter.data.model.AlarmItem -> firstObj.label
+                        is com.aistudio.dexter.data.model.JournalEntry -> firstObj.title.ifBlank { firstObj.content.take(40) }
+                        else -> null
+                    }
+                }
+            var titleCandidate = taskObj?.title
                 ?: firstTask?.title
+                ?: firstListItemTitle
                 ?: (primaryResult?.data?.get("title") as? String)
                 ?: firstRow?.get(displayCol)?.toString()
                 ?: firstRow?.get("title")?.toString()
@@ -734,18 +754,38 @@ class Harness2Engine(
                 ?: fields?.get(displayCol)?.toString()
                 ?: fields?.get("title")?.toString()
                 ?: fields?.get("name")?.toString()
+                ?: fields?.get("rule_text")?.toString()
+                ?: fields?.get("note_text")?.toString()
                 ?: (primaryAction.parameters[displayCol] as? String)
                 ?: (primaryAction.parameters["title"] as? String)
                 ?: (primaryAction.parameters["name"] as? String)
                 ?: (primaryAction.parameters["label"] as? String)
                 ?: (primaryAction.parameters["description"] as? String)
+                ?: (primaryAction.parameters["rule_text"] as? String)
+                ?: (primaryAction.parameters["note_text"] as? String)
+                ?: (primaryAction.parameters["content"] as? String)?.take(48)
+                ?: (primaryAction.parameters["milestone"] as? String)
+                ?: (primaryAction.parameters["project_name"] as? String)
                 ?: (primaryAction.parameters["target_query"] as? String)?.let {
                     com.aistudio.dexter.data.db.DexterDatabaseHelper.extractEntityQueryTokens(it).joinToString(" ")
                 }
-            val recId = primaryResult?.entityId
+            var recId = primaryResult?.entityId
                 ?: taskObj?.id
                 ?: firstTask?.id
                 ?: (firstRow?.get("id") as? Number)?.toLong()
+            if (titleCandidate.isNullOrBlank()) {
+                val latestRow = com.aistudio.dexter.data.db.DexterDatabaseHelper.getInstance(context)
+                    .listSegment(segId, limit = 1, tableName = tableName)
+                    .firstOrNull()
+                if (latestRow != null) {
+                    titleCandidate = latestRow[displayCol]?.toString()
+                        ?: latestRow["title"]?.toString()
+                        ?: latestRow["name"]?.toString()
+                        ?: latestRow["rule_text"]?.toString()
+                        ?: latestRow["note_text"]?.toString()
+                    if (recId == null) recId = (latestRow["id"] as? Number)?.toLong()
+                }
+            }
             if (!titleCandidate.isNullOrBlank()) {
                 DexterWorkingMemory.recordActiveEntity(
                     segmentId = segId,
@@ -762,18 +802,20 @@ class Harness2Engine(
     private fun inferSegmentIdFromIntent(intent: String): Int = when {
         intent.contains("TASK") -> 1
         intent.contains("PROJECT") || intent.contains("MILESTONE") -> 2
-        intent.contains("EXPENSE") || intent.contains("TRANSACTION") || intent.contains("SPENT") -> 3
-        intent.contains("GOAL") -> 4
+        intent.contains("GOAL") -> 3
+        intent.contains("EXPENSE") || intent.contains("TRANSACTION") || intent.contains("SPENT") -> 4
         intent.contains("JOURNAL") -> 5
         intent.contains("ALARM") -> 6
         intent.contains("SCHEDULE") -> 7
-        intent.contains("PERSON") || intent.contains("INTERACTION") -> 8
+        intent.contains("PERSON") || intent.contains("INTERACTION") || intent.contains("PEOPLE") -> 8
         intent.contains("SLEEP") || intent.contains("HYDRATION") || intent.contains("MOOD") -> 9
         intent.contains("HABIT") -> 10
         intent.contains("KNOWLEDGE") -> 11
         intent.contains("INTAKE") -> 12
         intent.contains("ATTENTION") -> 13
+        intent.contains("BRIEFING") || intent.contains("SUMMARY") -> 14
         intent.contains("RULE") -> 15
+        intent.contains("AUDIT") -> 16
         else -> 1
     }
 

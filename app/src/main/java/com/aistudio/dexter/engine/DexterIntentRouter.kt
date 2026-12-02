@@ -1292,6 +1292,14 @@ object DexterIntentRouter {
         }
 
         // 1. Finance queries (check before tasks so "spending" is not caught by "pending")
+        if (cleanLower.contains(Regex("\\b(account\\s+balance|bank\\s+balance|account\\s+balances|finance\\s+accounts?)\\b")) ||
+            cleanLower.matches(Regex("^(?:what is|what's|show|check|tell me)\\s+(?:my\\s+)?(?:account\\s+|bank\\s+)?balance\\??$"))
+        ) {
+            return ParsedIntent(
+                intent = "MATRIX_LIST",
+                parameters = mapOf("segment" to 4, "table" to "finance_accounts")
+            )
+        }
         if (cleanLower.contains(Regex("\\b(spend|spent|expense|expenses|spending|cost|costs|money|budget|balance)\\b"))) {
             return ParsedIntent("SUMMARIZE_EXPENSES")
         }
@@ -1993,10 +2001,19 @@ object DexterIntentRouter {
 
     fun extractSystemRule(text: String): RuleMatch? {
         val trimmed = text.trim()
-        val p = Pattern.compile("^(?:add|create)\\s+rule\\s+(.+)$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
+        val p = Pattern.compile(
+            "^(?:add|create|set)\\s+(?:an?\\s+|new\\s+)?(?:(strict|hard|warn|soft)\\s+)?(?:(?:safety|system)\\s+)?rule\\s+(.+)$",
+            Pattern.CASE_INSENSITIVE
+        ).matcher(trimmed)
         if (p.find()) {
-            val rule = p.group(1)?.trim() ?: return null
-            return RuleMatch(ruleText = rule)
+            val rawLevel = p.group(1)?.lowercase()?.trim()
+            val rule = p.group(2)?.trim() ?: return null
+            if (rule.isBlank()) return null
+            val level = when (rawLevel) {
+                "warn", "soft" -> "Warn"
+                else -> "Strict"
+            }
+            return RuleMatch(ruleText = rule, enforcementLevel = level)
         }
         return null
     }

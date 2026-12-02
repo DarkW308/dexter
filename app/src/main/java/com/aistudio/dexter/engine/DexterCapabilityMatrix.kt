@@ -211,7 +211,21 @@ object DexterCapabilityMatrix {
                 FieldSchema("payment_mode", listOf("mode"), "string", description = "UPI, Card, Cash, Net Banking"),
                 FieldSchema("notes", emptyList(), "string", description = "Additional notes")
             ),
-            aliases = listOf("expense", "expenses", "transaction", "transactions", "spending", "spend", "spent", "budget", "finance", "money", "rupees")
+            aliases = listOf("expense", "expenses", "transaction", "transactions", "spending", "spend", "spent", "budget", "finance", "money", "rupees"),
+            subTables = listOf(
+                SubTableSpec(
+                    tableName = "finance_accounts",
+                    displayColumn = "name",
+                    secondaryTextColumn = "balance_minor",
+                    statusColumn = "currency",
+                    fieldSchemas = listOf(
+                        FieldSchema("name", listOf("account", "title"), "string", requiredOnCreate = true, description = "Account name"),
+                        FieldSchema("balance_minor", listOf("balance", "balanceMinor", "amount_minor"), "integer", description = "Account balance in paise (1 rupee = 100)"),
+                        FieldSchema("currency", emptyList(), "string", description = "Currency code e.g. INR")
+                    ),
+                    aliases = listOf("account", "accounts", "bank balance", "account balance", "balance")
+                )
+            )
         ),
         // 5. Personal Diary & Journal
         SegmentCapability(
@@ -287,7 +301,22 @@ object DexterCapabilityMatrix {
                 FieldSchema("birthday", emptyList(), "string", description = "Birthday date"),
                 FieldSchema("notes", listOf("note"), "string", description = "Notes")
             ),
-            aliases = listOf("person", "people", "contact", "contacts", "friend", "friends", "colleague", "relationship")
+            aliases = listOf("person", "people", "contact", "contacts", "friend", "friends", "colleague", "relationship"),
+            subTables = listOf(
+                SubTableSpec(
+                    tableName = "relationship_interactions",
+                    displayColumn = "note",
+                    secondaryTextColumn = "interaction_type",
+                    statusColumn = "interaction_date",
+                    fieldSchemas = listOf(
+                        FieldSchema("note", listOf("notes", "topic", "title", "content"), "string", requiredOnCreate = true, description = "Interaction summary or topic"),
+                        FieldSchema("interaction_type", listOf("type", "interactionType"), "string", description = "Call, Meeting, Message, Coffee"),
+                        FieldSchema("interaction_date", listOf("date"), "string", description = "Date label e.g. Today"),
+                        FieldSchema("person_id", listOf("personId"), "integer", description = "Linked contact ID")
+                    ),
+                    aliases = listOf("interaction", "interactions", "call log", "meeting log")
+                )
+            )
         ),
         // 9. Health & Wellbeing (Mood primary + hydration & sleep sub-tables)
         SegmentCapability(
@@ -387,7 +416,25 @@ object DexterCapabilityMatrix {
                 FieldSchema("category_tag", listOf("categoryTag", "category"), "string", description = "Thought, Task, Reflection, General"),
                 FieldSchema("status", emptyList(), "enum", description = "UNPROCESSED, PROCESSED", enumSynonyms = mapOf("done" to "PROCESSED", "processed" to "PROCESSED", "unprocessed" to "UNPROCESSED"))
             ),
-            aliases = listOf("intake", "capture", "captures", "thought", "thoughts", "raw note")
+            aliases = listOf("intake", "capture", "captures", "thought", "thoughts", "raw note"),
+            subTables = listOf(
+                SubTableSpec(
+                    tableName = "intake_schedules",
+                    displayColumn = "name",
+                    secondaryTextColumn = "prompt_question",
+                    statusColumn = "is_enabled",
+                    defaultPendingFilter = "is_enabled = 1",
+                    defaultCompletedFilter = "is_enabled = 0",
+                    fieldSchemas = listOf(
+                        FieldSchema("name", listOf("title"), "string", requiredOnCreate = true, description = "Schedule name"),
+                        FieldSchema("scheduled_time", listOf("scheduledTime", "time"), "string", requiredOnCreate = true, description = "Scheduled time e.g. 07:30 AM"),
+                        FieldSchema("target_type", listOf("targetType", "type"), "string", description = "MORNING_BRIEFING, MIDDAY_CHECKPOINT, END_OF_DAY_SUMMARY"),
+                        FieldSchema("is_enabled", listOf("enabled", "status"), "boolean", description = "0 or 1", enumSynonyms = BOOL_INT_SYNONYMS),
+                        FieldSchema("prompt_question", listOf("prompt"), "string", description = "Check-in prompt question")
+                    ),
+                    aliases = listOf("intake schedule", "intake schedules", "check-in schedule")
+                )
+            )
         ),
         // 13. Attention Feed
         SegmentCapability(
@@ -719,13 +766,28 @@ object DexterCapabilityMatrix {
 
         // Uniform 16-segment Matrix CRUD tools generated from ALL_SEGMENTS
         val segIdsDesc = ALL_SEGMENTS.joinToString(", ") { "${it.segmentId}=${it.segmentKey}" }
+        val writableCreateSegsDesc = ALL_SEGMENTS
+            .filter { SegmentOp.CREATE in it.supportedOps }
+            .joinToString(", ") { "${it.segmentId}=${it.segmentKey}" }
+
+        addTool(
+            "matrix_create",
+            "Create a new record across any writable segment ($writableCreateSegsDesc). Segments 14 (briefing) and 16 (audit) are strictly read-only.",
+            JSONObject().apply {
+                put("segment", JSONObject().put("type", "integer").put("description", writableCreateSegsDesc))
+                put("table", JSONObject().put("type", "string").put("description", "Optional sub-table name e.g. project_milestones, finance_accounts, relationship_interactions, wellbeing_sleep, wellbeing_hydration, intake_schedules"))
+                put("target_query", JSONObject().put("type", "string").put("description", "Optional primary title/label phrase"))
+                put("fields", JSONObject().put("type", "object").put("description", "Key-value pairs using DB schema column names"))
+            },
+            listOf("segment", "fields")
+        )
 
         addTool(
             "matrix_count",
             "Count records in any of the 16 segments ($segIdsDesc)",
             JSONObject().apply {
                 put("segment", JSONObject().put("type", "integer").put("description", segIdsDesc))
-                put("table", JSONObject().put("type", "string").put("description", "Optional sub-table e.g. project_milestones, wellbeing_sleep, wellbeing_hydration"))
+                put("table", JSONObject().put("type", "string").put("description", "Optional sub-table e.g. project_milestones, finance_accounts, relationship_interactions, wellbeing_sleep, wellbeing_hydration, intake_schedules"))
                 put("filter_status", JSONObject().put("type", "string").put("description", "Optional pending/completed/active filter"))
             },
             listOf("segment")
@@ -895,7 +957,7 @@ object DexterCapabilityMatrix {
     ): StructuredMatrixCommand {
         val normText = DexterIntentRouter.normalizeSpokenText(utterance).ifBlank { utterance.trim() }
         val textTarget = resolveTargetFromText(normText)
-        val resolvedTarget = if (tableName.isNullOrBlank() && textTarget != null && (textTarget.segment.segmentId == segmentId || rawFields.isEmpty())) {
+        val resolvedTarget = if (tableName.isNullOrBlank() && textTarget != null && (textTarget.segment.segmentId == segmentId || segmentId <= 0)) {
             textTarget
         } else {
             resolveTarget(segmentId, tableName, normText) ?: textTarget ?: resolveTarget(segmentId)
@@ -1000,6 +1062,131 @@ object DexterCapabilityMatrix {
                             filledFields.putIfAbsent("category", g.category)
                         } else if (!targetQuery.isNullOrBlank()) {
                             filledFields["title"] = targetQuery
+                        }
+                    }
+                }
+                "project_milestones" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("title") && !targetQuery.isNullOrBlank()) {
+                        filledFields["title"] = targetQuery
+                    }
+                }
+                "finance_accounts" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("name") && !targetQuery.isNullOrBlank()) {
+                        filledFields["name"] = targetQuery
+                    }
+                }
+                "journal_entries" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("content")) {
+                        val j = DexterIntentRouter.extractJournalNote(normText)
+                        if (j != null) {
+                            filledFields.putIfAbsent("content", j.content)
+                            filledFields.putIfAbsent("title", j.title)
+                            filledFields.putIfAbsent("mood", j.mood)
+                            filledFields.putIfAbsent("category", j.category)
+                        } else if (!targetQuery.isNullOrBlank()) {
+                            filledFields["content"] = targetQuery
+                        }
+                    }
+                }
+                "schedule_blocks" -> {
+                    if (op == SegmentOp.CREATE) {
+                        DexterIntentRouter.extractScheduleBlock(normText)?.let { sb ->
+                            filledFields.putIfAbsent("title", sb.title)
+                            filledFields.putIfAbsent("start_time", sb.startTime)
+                            filledFields.putIfAbsent("end_time", sb.endTime)
+                            filledFields.putIfAbsent("category", sb.category)
+                        }
+                        if (!filledFields.containsKey("title") && !targetQuery.isNullOrBlank()) {
+                            filledFields["title"] = targetQuery
+                        }
+                    }
+                }
+                "relationship_people" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("name")) {
+                        val p = DexterIntentRouter.extractPerson(normText)
+                        if (p != null) {
+                            filledFields.putIfAbsent("name", p.name)
+                            filledFields.putIfAbsent("relation_type", p.relationType)
+                            if (p.phone.isNotBlank()) filledFields.putIfAbsent("phone", p.phone)
+                        } else if (!targetQuery.isNullOrBlank()) {
+                            filledFields["name"] = targetQuery
+                        }
+                    }
+                }
+                "relationship_interactions" -> {
+                    if (op == SegmentOp.CREATE) {
+                        val inter = DexterIntentRouter.extractInteraction(normText)
+                        if (inter != null) {
+                            val (personName, type, topic) = inter
+                            val cleanNote = topic.ifBlank { "$type with $personName" }
+                            filledFields.putIfAbsent("interaction_type", type)
+                            filledFields.putIfAbsent("note", cleanNote)
+                            filledFields.putIfAbsent("interaction_date", "Today")
+                        } else if (!filledFields.containsKey("note") && !targetQuery.isNullOrBlank()) {
+                            filledFields["note"] = targetQuery
+                        }
+                    }
+                }
+                "wellbeing_habits" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("name")) {
+                        val h = DexterIntentRouter.extractHabit(normText)
+                        if (h != null) {
+                            filledFields.putIfAbsent("name", h.name)
+                            filledFields.putIfAbsent("frequency", h.frequency)
+                            filledFields.putIfAbsent("reminder_time", h.reminderTime)
+                            filledFields.putIfAbsent("category", h.category)
+                        } else if (!targetQuery.isNullOrBlank()) {
+                            filledFields["name"] = targetQuery
+                        }
+                    }
+                }
+                "knowledge_documents" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("content")) {
+                        val k = DexterIntentRouter.extractKnowledgeVault(normText)
+                        if (k != null) {
+                            filledFields.putIfAbsent("title", k.title)
+                            filledFields.putIfAbsent("content", k.content)
+                            filledFields.putIfAbsent("category", k.category)
+                        } else if (!targetQuery.isNullOrBlank()) {
+                            filledFields["content"] = targetQuery
+                        }
+                    }
+                }
+                "capture_events" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("note_text")) {
+                        val c = DexterIntentRouter.extractIntakeCapture(normText)
+                        if (c != null) {
+                            filledFields.putIfAbsent("note_text", c.noteText)
+                            filledFields.putIfAbsent("category_tag", c.categoryTag)
+                        } else if (!targetQuery.isNullOrBlank()) {
+                            filledFields["note_text"] = targetQuery
+                        }
+                    }
+                }
+                "intake_schedules" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("name") && !targetQuery.isNullOrBlank()) {
+                        filledFields["name"] = targetQuery
+                    }
+                }
+                "attention_events" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("title")) {
+                        val a = DexterIntentRouter.extractAttentionCreate(normText)
+                        if (a != null) {
+                            filledFields.putIfAbsent("title", a.first)
+                            filledFields.putIfAbsent("urgency", a.second)
+                        } else if (!targetQuery.isNullOrBlank()) {
+                            filledFields["title"] = targetQuery
+                        }
+                    }
+                }
+                "system_rules" -> {
+                    if (op == SegmentOp.CREATE && !filledFields.containsKey("rule_text")) {
+                        val r = DexterIntentRouter.extractSystemRule(normText)
+                        if (r != null) {
+                            filledFields.putIfAbsent("rule_text", r.ruleText)
+                            filledFields.putIfAbsent("enforcement_level", r.enforcementLevel)
+                        } else if (!targetQuery.isNullOrBlank()) {
+                            filledFields["rule_text"] = targetQuery
                         }
                     }
                 }

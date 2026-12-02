@@ -14,6 +14,7 @@ import com.aistudio.dexter.R
 import com.aistudio.dexter.data.model.SegmentInfo
 import com.aistudio.dexter.data.repository.DexterRepository
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -64,6 +65,12 @@ class SegmentsActivity : AppCompatActivity() {
 
         setupFilterChips()
         loadSegments()
+
+        lifecycleScope.launch {
+            DexterRepository.dataRevision.collectLatest {
+                loadSegments()
+            }
+        }
     }
 
     override fun onResume() {

@@ -61,8 +61,8 @@ object DexterWorkingMemory {
     private val EXPLICIT_SEGMENT_NOUN_REGEX = Regex(
         "\\b(?:task|tasks|todo|goal|goals|project|projects|milestone|milestones|habit|habits|" +
             "alarm|alarms|reminder|reminders|note|notes|journal|expense|expenses|transaction|" +
-            "spending|sleep|hydration|water|mood|contact|person|people|alert|alerts|rule|rules|" +
-            "schedule|intake|capture)\\b",
+            "spending|sleep|hydration|water|mood|contact|person|people|interaction|account|" +
+            "alert|alerts|rule|rules|schedule|intake|capture)\\b",
         RegexOption.IGNORE_CASE
     )
 
@@ -276,34 +276,42 @@ object DexterWorkingMemory {
         "tasks" -> "task"
         "projects" -> "project"
         "project_milestones" -> "milestone"
-        "financial_records" -> "expense"
         "goals" -> "goal"
+        "finance_transactions", "financial_records" -> "expense"
+        "finance_accounts" -> "account"
         "journal_entries" -> "journal"
         "alarms" -> "alarm"
         "schedule_blocks" -> "schedule block"
         "relationship_people" -> "contact"
+        "relationship_interactions" -> "interaction"
         "wellbeing_sleep" -> "sleep"
         "wellbeing_hydration" -> "hydration"
         "wellbeing_mood" -> "mood"
-        "habits" -> "habit"
-        "knowledge_notes" -> "note"
-        "intake_captures" -> "intake"
+        "wellbeing_habits", "habits" -> "habit"
+        "knowledge_documents", "knowledge_notes" -> "note"
+        "capture_events", "intake_captures" -> "intake"
+        "intake_schedules" -> "intake schedule"
         "attention_events" -> "alert"
+        "briefing_runs" -> "briefing"
         "system_rules" -> "rule"
+        "audit" -> "audit log"
         else -> when (segmentId) {
             1 -> "task"
             2 -> "project"
-            3 -> "expense"
-            4 -> "goal"
+            3 -> "goal"
+            4 -> "expense"
             5 -> "journal"
             6 -> "alarm"
             7 -> "schedule block"
             8 -> "contact"
+            9 -> "mood"
             10 -> "habit"
             11 -> "note"
             12 -> "intake"
             13 -> "alert"
+            14 -> "briefing"
             15 -> "rule"
+            16 -> "audit log"
             else -> "record"
         }
     }

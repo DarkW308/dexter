@@ -5,10 +5,16 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.lifecycle.lifecycleScope
 import com.aistudio.dexter.DexterApp
 import com.aistudio.dexter.data.repository.DexterRepository
 import com.aistudio.dexter.ui.screens.SegmentDetailScreen
 import com.aistudio.dexter.ui.theme.DexterTheme
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.launch
 
 class SegmentDetailActivity : ComponentActivity() {
 
@@ -18,6 +24,7 @@ class SegmentDetailActivity : ComponentActivity() {
 
     private lateinit var repository: DexterRepository
     private var segmentNumber: Int = 2
+    private val dataRevisionState = MutableStateFlow(0L)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -43,11 +50,19 @@ class SegmentDetailActivity : ComponentActivity() {
             }
         }
 
+        lifecycleScope.launch {
+            DexterRepository.dataRevision.collectLatest { rev ->
+                dataRevisionState.value = rev
+            }
+        }
+
         setContent {
             DexterTheme {
+                val externalRev by dataRevisionState.collectAsState()
                 SegmentDetailScreen(
                     segmentNumber = segmentNumber,
                     repository = repository,
+                    externalRevision = externalRev,
                     onBack = { finish() },
                     onOpenTasks = { startActivity(Intent(this, TasksActivity::class.java)) },
                     onOpenFinance = { startActivity(Intent(this, FinanceActivity::class.java)) },

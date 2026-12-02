@@ -59,6 +59,7 @@ import java.util.Locale
 fun SegmentDetailScreen(
     segmentNumber: Int,
     repository: DexterRepository,
+    externalRevision: Long = 0L,
     onBack: () -> Unit,
     onOpenTasks: () -> Unit = {},
     onOpenFinance: () -> Unit = {},
@@ -67,7 +68,19 @@ fun SegmentDetailScreen(
     val context = LocalContext.current
     var dataTrigger by remember { mutableStateOf(0L) }
 
-    val segments = remember { repository.getAllSegments() }
+    LaunchedEffect(externalRevision) {
+        if (externalRevision != 0L) {
+            dataTrigger++
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        DexterRepository.dataRevision.collect {
+            dataTrigger++
+        }
+    }
+
+    val segments = remember(dataTrigger) { repository.getAllSegments() }
     val currentSegment = segments.find { it.segmentNumber == segmentNumber }
         ?: SegmentInfo(segmentNumber, "Segment $segmentNumber", "General", "⚡", "Dexter Local Segment", emptyList())
 
