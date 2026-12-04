@@ -101,7 +101,8 @@ jobs:
             - **Jarvis Memory & 2-Minute Undo**: `DexterWorkingMemory` tracks active entities (3-min TTL for `"make it high priority"` / `"delete that"`), pending slots (`"set an alarm"` → `"7 am"`), and recent turns; `undo_log` supports a 2-minute rollback window.
             - **Scoped 16-Segment RAG & Dual Conversational GGUF**: `DexterRagRetriever` builds a <= 800-char memory/rules/top-3 record packet for `Gemma 3 270M` (Lite) or `Qwen 2.5 0.5B` (Smart Jarvis) with live token streaming, while direct CRUD runs straight into SQLite in <50ms.
             - **Needle 3 `jniLibs` Packaging & Moto Voice Hardening**: `libneedle3.so` packaged in `jniLibs/arm64-v8a` for Android 8.1–16+, `LayaEngine` optional/legacy on disk, full per-tier `🐞 Flag` trace breadcrumbs, Gemma sub-table backfill, and ASR homophone matching across all 16 segments.
-            - **Verification**: `147 / 147` JVM unit tests passing across all suites (`DexterFull16SegmentParityTest` 4/4 + `VoiceRealWorldRegressionTest` 37/37 + `DexterArchitectureDiagnosticTest` 10/10 + `DexterCapabilityMatrixTest` 10/10).
+            - **Live Telemetry & Latency Hardening**: Registered `MATRIX_SEARCH` with hallucinated-table validation, disabled legacy Laya (`0 ms` opt-in gate), added live `ActivityManager`/`BatteryManager` RAM & battery diagnostics to `SYSTEM_DIAGNOSTIC_STATUS`, skipped slow Gemma schema extraction on conversational/Needle-clarify prompts (`48`-token balanced JSON early-stop), and warmed the `needle3` localhost daemon at launch.
+            - **Verification**: `150 / 150` JVM unit tests passing across all suites (`VoiceRealWorldRegressionTest` 40/40 + `DexterFull16SegmentParityTest` 4/4 + `DexterArchitectureDiagnosticTest` 10/10 + `DexterCapabilityMatrixTest` 10/10).
           files: app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

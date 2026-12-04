@@ -106,6 +106,7 @@ object DexterContractValidator {
         "matrix_create" to "MATRIX_CREATE",
         "matrix_count" to "MATRIX_COUNT",
         "matrix_list" to "MATRIX_LIST",
+        "matrix_search" to "MATRIX_SEARCH",
         "matrix_update" to "MATRIX_UPDATE",
         "matrix_delete" to "MATRIX_DELETE",
         "undo_last_action" to "UNDO_LAST_ACTION",
@@ -376,11 +377,14 @@ object DexterContractValidator {
                 sanitized["repeat_days"] = (params["repeat_days"] as? String)?.trim() ?: ""
             }
 
-            "MATRIX_CREATE", "MATRIX_COUNT", "MATRIX_LIST", "MATRIX_UPDATE", "MATRIX_DELETE" -> {
+            "MATRIX_CREATE", "MATRIX_COUNT", "MATRIX_LIST", "MATRIX_SEARCH", "MATRIX_UPDATE", "MATRIX_DELETE" -> {
                 val rawSeg = params["segment"] ?: params["segment_id"]
                 val segId = (rawSeg as? Number)?.toInt() ?: rawSeg?.toString()?.toIntOrNull()
                     ?: throw ContractValidationError("Parameter 'segment' (1..16) is required for $intent.")
                 val explicitTable = (params["table"] as? String)?.trim()?.ifBlank { null }
+                if (explicitTable != null && !DexterCapabilityMatrix.isValidTableForSegment(segId, explicitTable)) {
+                    throw ContractValidationError("Unknown or hallucinated table '$explicitTable' for segment #$segId.")
+                }
                 val target = DexterCapabilityMatrix.resolveTarget(segId, explicitTable)
                     ?: throw ContractValidationError("Unknown segment #$segId for $intent.")
                 val seg = target.segment
@@ -391,6 +395,7 @@ object DexterContractValidator {
                     "MATRIX_CREATE" -> SegmentOp.CREATE
                     "MATRIX_COUNT" -> SegmentOp.COUNT
                     "MATRIX_LIST" -> SegmentOp.LIST
+                    "MATRIX_SEARCH" -> SegmentOp.SEARCH
                     "MATRIX_UPDATE" -> SegmentOp.UPDATE
                     else -> SegmentOp.DELETE
                 }

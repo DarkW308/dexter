@@ -127,9 +127,14 @@ class MainActivity : AppCompatActivity() {
         try { setupSegmentsHubCard() } catch (e: Exception) { android.util.Log.e("MainActivity", "Error in setupSegmentsHubCard", e) }
         try { setupProfileAvatar() } catch (e: Exception) { android.util.Log.e("MainActivity", "Error in setupProfileAvatar", e) }
 
-        // Eagerly refresh data and service status
+        // Eagerly refresh data and service status, and warm up Needle 3 localhost daemon if installed
         try { loadDashboardData() } catch (e: Exception) { android.util.Log.e("MainActivity", "Error in loadDashboardData", e) }
         try { updateServiceStatus() } catch (e: Exception) { android.util.Log.e("MainActivity", "Error in updateServiceStatus", e) }
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                com.aistudio.dexter.engine.Needle3Engine.getInstance(this@MainActivity).warmUpDaemon()
+            } catch (_: Throwable) { }
+        }
 
         // Observe reactive database dataRevision events across all 16 segments
         lifecycleScope.launch {

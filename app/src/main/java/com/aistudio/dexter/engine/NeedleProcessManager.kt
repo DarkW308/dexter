@@ -266,6 +266,8 @@ class NeedleProcessManager(private val context: Context) {
     private fun startHealthMonitor() {
         monitorJob?.cancel()
         monitorJob = scope.launch {
+            // Allow needle3 --serve time to load weights (~33 MB) and bind 127.0.0.1:8081 before first probe
+            delay(2500L)
             var backoffMs = 2000L
             var restartAttempts = 0
             while (isActive) {

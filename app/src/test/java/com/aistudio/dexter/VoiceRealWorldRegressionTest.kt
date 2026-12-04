@@ -5,6 +5,7 @@ import android.content.ContextWrapper
 import android.content.pm.ApplicationInfo
 import com.aistudio.dexter.data.db.DexterDatabaseHelper
 import com.aistudio.dexter.data.model.RuleItem
+import com.aistudio.dexter.engine.ContractValidationError
 import com.aistudio.dexter.engine.DexterCapabilityMatrix
 import com.aistudio.dexter.engine.DexterContractValidator
 import com.aistudio.dexter.engine.DexterIntentRouter
@@ -17,6 +18,7 @@ import com.aistudio.dexter.engine.ModelHealthReport
 import com.aistudio.dexter.engine.Needle3Engine
 import com.aistudio.dexter.engine.NeedleHttpClient
 import com.aistudio.dexter.engine.NeedleProcessManager
+import com.aistudio.dexter.engine.SegmentOp
 import com.aistudio.dexter.engine.VoiceDebugTraceStore
 import com.aistudio.dexter.engine.VoiceExecutionTrace
 import java.io.File
@@ -588,6 +590,91 @@ class VoiceRealWorldRegressionTest {
             assertNotNull("Expected NeedleProcessManager to resolve libneedle3.so", resolved)
             assertEquals(fakeNativeNeedle.absolutePath, resolved!!.absolutePath)
             assertEquals(fakeNativeNeedle.absolutePath, pm.resolvedBinaryPath)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun `38 moto trace - RAM and battery telemetry query routes to SYSTEM_DIAGNOSTIC_STATUS under 20ms`() {
+        DexterIntentRouter.parse("system diagnostic")
+        val start = System.currentTimeMillis()
+        val parsed = DexterIntentRouter.parse("how about the Ram and battery percentage consume by this")
+        val elapsedMs = System.currentTimeMillis() - start
+
+        assertEquals("SYSTEM_DIAGNOSTIC_STATUS", parsed.intent)
+        assertFalse(parsed.isNegationOrClarification)
+        assertTrue("Expected Tier 1 routing < 20ms, took ${elapsedMs}ms", elapsedMs < 20L)
+    }
+
+    @Test
+    fun `39 moto trace - MATRIX_SEARCH passes DexterContractValidator and rejects hallucinated table performance`() {
+        val valid = DexterContractValidator.parseAndValidateAction(
+            mapOf(
+                "intent" to "matrix_search",
+                "parameters" to mapOf(
+                    "segment" to 1,
+                    "target_query" to "reading book"
+                )
+            )
+        )
+        assertEquals("MATRIX_SEARCH", valid.intent)
+        assertEquals(1, valid.parameters["segment"])
+
+        var validatorRejected = false
+        try {
+            DexterContractValidator.parseAndValidateAction(
+                mapOf(
+                    "intent" to "matrix_search",
+                    "parameters" to mapOf(
+                        "segment" to 1,
+                        "table" to "performance",
+                        "target_query" to "RAM"
+                    )
+                )
+            )
+        } catch (_: ContractValidationError) {
+            validatorRejected = true
+        }
+        assertTrue("DexterContractValidator must reject bogus table 'performance'", validatorRejected)
+
+        val gemmaRejected = DexterCapabilityMatrix.parseStructuredContractJson(
+            """{"segment":1,"table":"performance","op":"SEARCH","target_query":"RAM"}""",
+            "how about the ram"
+        )
+        assertEquals(null, gemmaRejected)
+
+        var backfillRejected = false
+        try {
+            DexterCapabilityMatrix.backfillMatrixAction(
+                utterance = "search ram",
+                segmentId = 1,
+                op = SegmentOp.SEARCH,
+                tableName = "performance",
+                targetQuery = "RAM"
+            )
+        } catch (_: ContractValidationError) {
+            backfillRejected = true
+        }
+        assertTrue("backfillMatrixAction must reject bogus table 'performance'", backfillRejected)
+    }
+
+    @Test
+    fun `40 moto trace - legacy Laya ONNX on disk is skipped by default unless explicitly opted in`() {
+        val tempRoot = Files.createTempDirectory("dexter_laya_gate_test").toFile()
+        try {
+            val filesDir = File(tempRoot, "files").apply { mkdirs() }
+            val modelsDir = File(filesDir, "models").apply { mkdirs() }
+            File(modelsDir, "laya_int8.onnx").writeBytes(ByteArray(1_100_000))
+
+            val testCtx = object : ContextWrapper(null) {
+                override fun getApplicationContext(): Context = this
+                override fun getFilesDir(): File = filesDir
+            }
+
+            val layaOnDisk = LayaEngine.createForTesting(testCtx)
+            assertTrue("Expected dummy laya_int8.onnx on disk to report hasPhysicalModel=true", layaOnDisk.hasPhysicalModel())
+            assertFalse("Legacy Laya must be disabled by default (0ms skip)", layaOnDisk.isLegacyLayaEnabled())
         } finally {
             tempRoot.deleteRecursively()
         }

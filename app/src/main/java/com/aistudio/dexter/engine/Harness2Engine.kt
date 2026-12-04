@@ -289,10 +289,12 @@ class Harness2Engine(
         } else {
             breadcrumbs.add("T1 Router: MISS (${t1Ms}ms)")
 
-            // Tier 2 (Optional Legacy): Skip 554 MB Laya ONNX on the critical path unless user explicitly downloaded it
+            // Tier 2 (Optional Legacy): Gated behind explicit opt-in (`enable_legacy_laya`, default false)
+            // so legacy `laya_int8.onnx` files remaining on disk add 0 ms to the critical voice path.
             val layaEngine = LayaEngine.getInstance(context)
             val t2Start = System.currentTimeMillis()
-            val layaRes = if (layaEngine.hasPhysicalModel()) layaEngine.classify(clean) else null
+            val layaEnabledAndPresent = layaEngine.isLegacyLayaEnabled() && layaEngine.hasPhysicalModel()
+            val layaRes = if (layaEnabledAndPresent) layaEngine.classify(clean) else null
             val t2Ms = System.currentTimeMillis() - t2Start
             if (layaRes != null && layaRes.confidence >= 0.50f && layaRes.intent != "UNKNOWN") {
                 breadcrumbs.add("T2 Laya: PASS ${layaRes.intent} (${t2Ms}ms)")
@@ -310,10 +312,10 @@ class Harness2Engine(
                     )
                 )
             } else {
-                val layaNote = if (layaRes == null) {
-                    "SKIP (optional 554MB ONNX retired)"
-                } else {
-                    layaEngine.lastDiagnosticNote.ifBlank { "MISS" }
+                val layaNote = when {
+                    !layaEngine.isLegacyLayaEnabled() -> "SKIP (legacy opt-in disabled)"
+                    !layaEngine.hasPhysicalModel() -> "SKIP (optional 554MB ONNX absent)"
+                    else -> layaEngine.lastDiagnosticNote.ifBlank { "MISS" }
                 }
                 breadcrumbs.add("T2 Laya: $layaNote (${t2Ms}ms)")
 
@@ -327,108 +329,158 @@ class Harness2Engine(
                 }
                 val t25Ms = System.currentTimeMillis() - t25Start
                 val needleAction = needleEnvelope?.action
+                var needleProposedOk = false
                 if (needleAction != null && !needleEnvelope.needsClarification && needleAction.intent != "UNKNOWN") {
-                    breadcrumbs.add("T2.5 Needle: PASS ${needleAction.intent} (${t25Ms}ms)")
                     val params = needleAction.parameters.toMutableMap()
+                    var validTableContract = true
                     if (needleAction.intent.startsWith("MATRIX_")) {
                         val op = SegmentOp.entries.firstOrNull { "MATRIX_${it.name}" == needleAction.intent }
                         val segId = (params["segment"] as? Number)?.toInt() ?: (params["segment_id"] as? Number)?.toInt() ?: 1
                         if (op != null) {
                             @Suppress("UNCHECKED_CAST")
-                            val backfilled = DexterCapabilityMatrix.backfillMatrixAction(
-                                utterance = clean,
-                                segmentId = segId,
-                                op = op,
-                                tableName = params["table"] as? String,
-                                targetQuery = params["target_query"] as? String,
-                                rawFields = (params["fields"] as? Map<String, Any?>) ?: emptyMap()
-                            )
-                            params["segment"] = backfilled.segment
-                            backfilled.tableName?.let { params["table"] = it }
-                            params["fields"] = backfilled.fields
-                            backfilled.targetQuery?.let { params["target_query"] = it }
+                            val backfilled = try {
+                                DexterCapabilityMatrix.backfillMatrixAction(
+                                    utterance = clean,
+                                    segmentId = segId,
+                                    op = op,
+                                    tableName = params["table"] as? String,
+                                    targetQuery = params["target_query"] as? String,
+                                    rawFields = (params["fields"] as? Map<String, Any?>) ?: emptyMap()
+                                )
+                            } catch (e: ContractException) {
+                                breadcrumbs.add("T2.5 Needle: REJECTED (${e.message}) (${t25Ms}ms)")
+                                validTableContract = false
+                                null
+                            }
+                            if (backfilled != null) {
+                                params["segment"] = backfilled.segment
+                                backfilled.tableName?.let { params["table"] = it }
+                                params["fields"] = backfilled.fields
+                                backfilled.targetQuery?.let { params["target_query"] = it }
+                            }
                         }
                     }
-                    if (requestId.isNotBlank()) params["request_id"] = requestId
-                    actions.add(
-                        ProposedAction(
-                            intent = needleAction.intent,
-                            parameters = params,
-                            confidence = needleEnvelope.confidence.toFloat().coerceIn(0.55f, 0.99f),
-                            reasoning = "Harness² Needle 3 Cactus tool-call",
-                            requiresConfirmation = !needleAction.confirmed || DexterContractValidator.isDestructive(needleAction.intent),
-                            isModelBacked = true,
-                            tierUsed = "TIER2_5_NEEDLE_CACT"
-                        )
-                    )
-                } else {
-                    breadcrumbs.add("T2.5 Needle: ${needleEngine.lastToolCallDiagnostic.ifBlank { "SKIP/FAIL" }} (${t25Ms}ms)")
-
-                    // Tier 3a: Scoped Schema JSON Extraction via Gemma 3 270M GGUF (with sub-table + field backfill)
-                    val gemmaEngine = Gemma3Engine.getInstance(context)
-                    val t3Start = System.currentTimeMillis()
-                    val scopedCmd = try {
-                        gemmaEngine.extractStructuredCommand(clean)
-                    } catch (_: Throwable) {
-                        null
-                    }
-                    val t3Ms = System.currentTimeMillis() - t3Start
-                    if (scopedCmd != null) {
-                        val resolvedCmd = if (scopedCmd.tableName.isNullOrBlank() || scopedCmd.fields.isEmpty()) {
-                            DexterCapabilityMatrix.backfillMatrixAction(
-                                utterance = clean,
-                                segmentId = scopedCmd.segment,
-                                op = scopedCmd.op,
-                                tableName = scopedCmd.tableName,
-                                targetQuery = scopedCmd.targetQuery,
-                                rawFields = scopedCmd.fields
-                            )
-                        } else {
-                            scopedCmd
-                        }
-                        breadcrumbs.add("T3 Gemma: ${gemmaEngine.lastExtractDiagnostic.ifBlank { "PASS seg=${resolvedCmd.segment}" }} (${t3Ms}ms)")
-                        val isBulkDelete = resolvedCmd.op == SegmentOp.DELETE && resolvedCmd.targetQuery.equals("ALL", ignoreCase = true)
-                        val params = mutableMapOf<String, Any?>(
-                            "segment" to resolvedCmd.segment,
-                            "fields" to resolvedCmd.fields
-                        )
-                        resolvedCmd.tableName?.let { params["table"] = it }
-                        resolvedCmd.targetQuery?.let { params["target_query"] = it }
-                        if (isBulkDelete) params["is_bulk"] = true
+                    if (validTableContract) {
+                        breadcrumbs.add("T2.5 Needle: PASS ${needleAction.intent} (${t25Ms}ms)")
                         if (requestId.isNotBlank()) params["request_id"] = requestId
                         actions.add(
                             ProposedAction(
-                                intent = "MATRIX_${resolvedCmd.op.name}",
+                                intent = needleAction.intent,
                                 parameters = params,
-                                confidence = 0.80f,
-                                reasoning = "Harness² Gemma 3 Scoped Schema Contract (Segment ${resolvedCmd.segment}${resolvedCmd.tableName?.let { "/$it" } ?: ""})",
-                                requiresConfirmation = isBulkDelete,
+                                confidence = needleEnvelope.confidence.toFloat().coerceIn(0.55f, 0.99f),
+                                reasoning = "Harness² Needle 3 Cactus tool-call",
+                                requiresConfirmation = !needleAction.confirmed || DexterContractValidator.isDestructive(needleAction.intent),
                                 isModelBacked = true,
-                                tierUsed = "TIER3_GEMMA_SCHEMA"
+                                tierUsed = "TIER2_5_NEEDLE_CACT"
+                            )
+                        )
+                        needleProposedOk = true
+                    }
+                }
+
+                if (!needleProposedOk) {
+                    val needleRefusedWithClarify = needleEnvelope?.needsClarification == true && needleAction == null
+                    if (needleAction == null || needleEnvelope?.needsClarification == true) {
+                        breadcrumbs.add("T2.5 Needle: ${needleEngine.lastToolCallDiagnostic.ifBlank { "SKIP/FAIL" }} (${t25Ms}ms)")
+                    }
+
+                    val cleanLower = clean.lowercase()
+                    val isConversational = isConversationalPrompt(cleanLower)
+                    val gemmaEngine = Gemma3Engine.getInstance(context)
+
+                    if (isConversational) {
+                        // Fast skip past 21s JSON schema extraction straight to streaming RAG synthesis
+                        breadcrumbs.add("T3 Gemma Schema: SKIP (conversational question) (0ms)")
+                        val params = mutableMapOf<String, Any?>("query" to clean)
+                        if (requestId.isNotBlank()) params["request_id"] = requestId
+                        breadcrumbs.add("T3b Synthesize: PASS")
+                        actions.add(
+                            ProposedAction(
+                                intent = "SYNTHESIZE_REPLY",
+                                parameters = params,
+                                confidence = 0.7f,
+                                reasoning = "Harness² Conversational Synthesizer",
+                                isModelBacked = gemmaEngine.isInstalled(),
+                                tierUsed = "TIER3_SYNTHESIZER"
+                            )
+                        )
+                    } else if (needleRefusedWithClarify) {
+                        // Never burn 21s forcing Gemma 3 to invent SQL after Needle already clarified/refused cleanly
+                        breadcrumbs.add("T3 Gemma Schema: SKIP (Needle low-confidence clarify) (0ms)")
+                        val clarifyMsg = needleEnvelope?.clarificationPrompt?.takeIf { it.isNotBlank() }
+                            ?: "Couldn't match a database command for '$clean'."
+                        actions.add(
+                            ProposedAction(
+                                intent = "CLARIFY_MISSING_SLOT",
+                                parameters = mutableMapOf("prompt" to clarifyMsg, "query" to clean),
+                                confidence = 0.0f,
+                                reasoning = "Harness² Needle Refusal Guard",
+                                tierUsed = "TIER2_5_NEEDLE_CLARIFY"
                             )
                         )
                     } else {
-                        breadcrumbs.add("T3 Gemma: ${gemmaEngine.lastExtractDiagnostic.ifBlank { "MISS" }} (${t3Ms}ms)")
-
-                        // Tier 3b: Conversational synthesis ONLY for genuinely conversational prompts; never silent Morning Briefing for failed commands
-                        val cleanLower = clean.lowercase()
-                        val isConversational = DexterIntentRouter.isConversationalNeedleQuery(cleanLower) ||
-                            cleanLower in setOf("hi", "hello", "hey", "thanks", "thank you", "who are you", "how are you")
-                        if (isConversational) {
-                            val params = mutableMapOf<String, Any?>("query" to clean)
-                            if (requestId.isNotBlank()) params["request_id"] = requestId
-                            breadcrumbs.add("T3b Synthesize: PASS")
-                            actions.add(
-                                ProposedAction(
-                                    intent = "SYNTHESIZE_REPLY",
-                                    parameters = params,
-                                    confidence = 0.5f,
-                                    reasoning = "Harness² Conversational Synthesizer",
-                                    isModelBacked = gemmaEngine.isInstalled(),
-                                    tierUsed = "TIER3_SYNTHESIZER"
+                        // Tier 3a: Scoped Schema JSON Extraction via Gemma 3 / Qwen 2.5 GGUF (max 48 tokens + balanced JSON early-stop)
+                        val t3Start = System.currentTimeMillis()
+                        val scopedCmd = try {
+                            gemmaEngine.extractStructuredCommand(clean)
+                        } catch (_: Throwable) {
+                            null
+                        }
+                        val t3Ms = System.currentTimeMillis() - t3Start
+                        if (scopedCmd != null) {
+                            val resolvedCmd = try {
+                                if (scopedCmd.tableName.isNullOrBlank() || scopedCmd.fields.isEmpty()) {
+                                    DexterCapabilityMatrix.backfillMatrixAction(
+                                        utterance = clean,
+                                        segmentId = scopedCmd.segment,
+                                        op = scopedCmd.op,
+                                        tableName = scopedCmd.tableName,
+                                        targetQuery = scopedCmd.targetQuery,
+                                        rawFields = scopedCmd.fields
+                                    )
+                                } else {
+                                    scopedCmd
+                                }
+                            } catch (_: ContractException) {
+                                null
+                            }
+                            if (resolvedCmd != null) {
+                                breadcrumbs.add("T3 Gemma: ${gemmaEngine.lastExtractDiagnostic.ifBlank { "PASS seg=${resolvedCmd.segment}" }} (${t3Ms}ms)")
+                                val isBulkDelete = resolvedCmd.op == SegmentOp.DELETE && resolvedCmd.targetQuery.equals("ALL", ignoreCase = true)
+                                val params = mutableMapOf<String, Any?>(
+                                    "segment" to resolvedCmd.segment,
+                                    "fields" to resolvedCmd.fields
                                 )
-                            )
+                                resolvedCmd.tableName?.let { params["table"] = it }
+                                resolvedCmd.targetQuery?.let { params["target_query"] = it }
+                                if (isBulkDelete) params["is_bulk"] = true
+                                if (requestId.isNotBlank()) params["request_id"] = requestId
+                                actions.add(
+                                    ProposedAction(
+                                        intent = "MATRIX_${resolvedCmd.op.name}",
+                                        parameters = params,
+                                        confidence = 0.80f,
+                                        reasoning = "Harness² Gemma 3 Scoped Schema Contract (Segment ${resolvedCmd.segment}${resolvedCmd.tableName?.let { "/$it" } ?: ""})",
+                                        requiresConfirmation = isBulkDelete,
+                                        isModelBacked = true,
+                                        tierUsed = "TIER3_GEMMA_SCHEMA"
+                                    )
+                                )
+                            } else {
+                                breadcrumbs.add("T3 Gemma: REJECTED invalid contract (${t3Ms}ms)")
+                                breadcrumbs.add("T1 Clarify: UNRECOGNIZED_COMMAND")
+                                actions.add(
+                                    ProposedAction(
+                                        intent = "UNRECOGNIZED_COMMAND",
+                                        parameters = mutableMapOf("query" to clean),
+                                        confidence = 0.0f,
+                                        reasoning = "Harness² Invalid Table/Contract Guard",
+                                        tierUsed = "TIER1_CLARIFY"
+                                    )
+                                )
+                            }
                         } else {
+                            breadcrumbs.add("T3 Gemma: ${gemmaEngine.lastExtractDiagnostic.ifBlank { "MISS" }} (${t3Ms}ms)")
                             breadcrumbs.add("T1 Clarify: UNRECOGNIZED_COMMAND")
                             actions.add(
                                 ProposedAction(
@@ -446,6 +498,16 @@ class Harness2Engine(
         }
 
         return ProposedPlan(rawInput, actions, normalizedUtterance = clean, tierHistory = breadcrumbs)
+    }
+
+    private fun isConversationalPrompt(lower: String): Boolean {
+        return DexterIntentRouter.isConversationalNeedleQuery(lower) ||
+            lower.startsWith("how about") ||
+            lower.startsWith("what do you think") ||
+            lower.startsWith("tell me about") ||
+            lower.startsWith("why ") || lower == "why" ||
+            lower.startsWith("explain") ||
+            lower in setOf("hi", "hello", "hey", "thanks", "thank you", "who are you", "how are you")
     }
 
     /**

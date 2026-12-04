@@ -29,6 +29,7 @@ class Gemma3Engine private constructor(private val context: Context) {
         private const val MODEL_FILENAME = "gemma3_270m_q4.gguf"
         private const val ONNX_MODEL_FILENAME = "gemma3_270m.onnx"
         const val MAX_NEW_TOKENS = 96
+        const val SCHEMA_MAX_TOKENS = 48
 
         @Volatile
         private var INSTANCE: Gemma3Engine? = null
@@ -281,7 +282,7 @@ class Gemma3Engine private constructor(private val context: Context) {
         val scopedContext = DexterCapabilityMatrix.buildScopedPromptContext(utterance)
         val prompt = "$scopedContext\n\nUser Command: \"${utterance.trim()}\"\nJSON Output:"
         return@withContext try {
-            val raw = runGenerativeInference(prompt, MAX_NEW_TOKENS)
+            val raw = runGenerativeInference(prompt, SCHEMA_MAX_TOKENS, stopOnBalancedJson = true)
             val snippet = raw.replace("\n", " ").replace(Regex("\\s+"), " ").trim().take(120)
             val parsed = DexterCapabilityMatrix.parseStructuredContractJson(raw, utterance)
             lastExtractDiagnostic = if (parsed != null) {
@@ -297,10 +298,44 @@ class Gemma3Engine private constructor(private val context: Context) {
         }
     }
 
+    private class BalancedJsonStopSignal : CancellationException("Balanced JSON captured")
+
+    private fun isBalancedJsonComplete(text: String): Boolean {
+        val start = text.indexOf('{')
+        if (start < 0) return false
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until text.length) {
+            val c = text[i]
+            if (escaped) {
+                escaped = false
+                continue
+            }
+            if (c == '\\' && inString) {
+                escaped = true
+                continue
+            }
+            if (c == '"') {
+                inString = !inString
+                continue
+            }
+            if (!inString) {
+                if (c == '{') depth++
+                else if (c == '}') {
+                    depth--
+                    if (depth == 0) return true
+                }
+            }
+        }
+        return false
+    }
+
     private suspend fun runGenerativeInference(
         userPrompt: String,
         maxTokens: Int,
-        onToken: ((String) -> Unit)? = null
+        onToken: ((String) -> Unit)? = null,
+        stopOnBalancedJson: Boolean = false
     ): String = inferenceMutex.withLock {
         var model = smolLm ?: return@withLock ""
         // Reset session if accumulated prompt history approaches the 1024-token window
@@ -315,18 +350,25 @@ class Gemma3Engine private constructor(private val context: Context) {
 
         val sb = StringBuilder()
         var generatedTokens = 0
-        model.getResponseAsFlow(userPrompt)
-            .take(maxTokens.coerceIn(1, MAX_NEW_TOKENS))
-            .collect { piece ->
-                sb.append(piece)
-                generatedTokens++
-                val cleanPiece = piece
-                    .replace("<end_of_turn>", "")
-                    .replace("<eos>", "")
-                if (cleanPiece.isNotEmpty()) {
-                    onToken?.invoke(cleanPiece)
+        try {
+            model.getResponseAsFlow(userPrompt)
+                .take(maxTokens.coerceIn(1, MAX_NEW_TOKENS))
+                .collect { piece ->
+                    sb.append(piece)
+                    generatedTokens++
+                    val cleanPiece = piece
+                        .replace("<end_of_turn>", "")
+                        .replace("<eos>", "")
+                    if (cleanPiece.isNotEmpty()) {
+                        onToken?.invoke(cleanPiece)
+                    }
+                    if (stopOnBalancedJson && isBalancedJsonComplete(sb.toString())) {
+                        throw BalancedJsonStopSignal()
+                    }
                 }
-            }
+        } catch (_: BalancedJsonStopSignal) {
+            // Stopped early immediately after balanced JSON object closed
+        }
 
         val cleaned = sb.toString()
             .replace("<end_of_turn>", "")

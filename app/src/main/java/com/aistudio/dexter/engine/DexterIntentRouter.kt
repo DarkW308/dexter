@@ -266,8 +266,12 @@ object DexterIntentRouter {
             )
         }
 
-        // 2.05 System / Diagnostic Status Check
-        if (lower.contains(Regex("\\b(?:system\\s+update|system\\s+diagnostic|diagnostic\\s+update|system\\s+status|diagnostic\\s+status)\\b"))) {
+        // 2.05 System / Diagnostic / Live Device Resource Status Check (RAM & Battery)
+        if (!lower.matches(Regex("^(?:create|add|delete|remove|cancel|complete)\\s+(?:a\\s+)?(?:task|goal|project|habit|note|rule|alarm)\\b.*")) &&
+            (lower.contains(
+                Regex("\\b(?:system\\s+update|system\\s+diagnostic|diagnostic\\s+update|system\\s+status|diagnostic\\s+status|system\\s+health|device\\s+status|memory\\s+usage|memory\\s+status|how\\s+much\\s+ram|ram\\s+usage|ram\\s+consumed|battery\\s+percentage|battery\\s+consume|battery\\s+level|battery\\s+status|ram\\s+and\\s+battery|battery\\s+and\\s+ram)\\b")
+            ) || (lower.contains(Regex("\\bram\\b")) && lower.contains(Regex("\\b(?:usage|consume|consumed|consuming|used|free|memory|battery|device|system|app|this)\\b"))))
+        ) {
             return ParsedIntent("SYSTEM_DIAGNOSTIC_STATUS")
         }
 

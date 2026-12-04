@@ -1,6 +1,11 @@
 package com.aistudio.dexter.engine
 
+import android.app.ActivityManager
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.os.BatteryManager
+import android.os.Debug
 import com.aistudio.dexter.data.model.ActionResult
 import com.aistudio.dexter.data.model.Priority
 import com.aistudio.dexter.data.repository.*
@@ -1312,6 +1317,7 @@ class DexterActionExecutor(
                 val layaEngine = LayaEngine.getInstance(ctx)
                 val layaStatus = when {
                     layaEngine.isAvailable -> "Loaded"
+                    !layaEngine.isLegacyLayaEnabled() -> "Disabled (Opt-In)"
                     layaEngine.hasPhysicalModel() -> "Installed"
                     else -> "Rules Fallback"
                 }
@@ -1327,8 +1333,59 @@ class DexterActionExecutor(
                     gemmaEngine.isInstalled() -> "Installed"
                     else -> "Not Installed"
                 }
-                val msg = "System diagnostic OK: $totalRecords total records across 16 segments. " +
-                    "Laya: $layaStatus | Needle 3: $needleStatus | Gemma 3: $gemmaStatus."
+
+                val runtime = Runtime.getRuntime()
+                val jvmHeapMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).coerceAtLeast(1L)
+                val nativeHeapMb = try { Debug.getNativeHeapAllocatedSize() / (1024L * 1024L) } catch (_: Throwable) { 0L }
+                val appRamMb = jvmHeapMb + nativeHeapMb
+
+                val memInfo = ActivityManager.MemoryInfo()
+                var availRamMb = 0L
+                var totalRamMb = 0L
+                try {
+                    val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+                    if (am != null) {
+                        am.getMemoryInfo(memInfo)
+                        availRamMb = memInfo.availMem / (1024L * 1024L)
+                        totalRamMb = memInfo.totalMem / (1024L * 1024L)
+                    }
+                } catch (_: Throwable) { }
+
+                var batteryPct = -1
+                var isCharging = false
+                try {
+                    val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
+                    if (bm != null) {
+                        val cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
+                        if (cap in 0..100) batteryPct = cap
+                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
+                            isCharging = bm.isCharging
+                        }
+                    }
+                    if (batteryPct < 0) {
+                        val batIntent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+                        if (batIntent != null) {
+                            val level = batIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                            val scale = batIntent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
+                            if (level >= 0 && scale > 0) batteryPct = (level * 100) / scale
+                            val st = batIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                            isCharging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
+                        }
+                    }
+                } catch (_: Throwable) { }
+
+                val ramSummary = if (totalRamMb > 0L) {
+                    "App RAM: ${appRamMb} MB (Device free: ${availRamMb} MB / ${totalRamMb} MB)"
+                } else {
+                    "App RAM: ${appRamMb} MB"
+                }
+                val batterySummary = if (batteryPct in 0..100) {
+                    "Battery: $batteryPct%${if (isCharging) " (Charging)" else ""}"
+                } else {
+                    "Battery: unavailable"
+                }
+                val msg = "$ramSummary. $batterySummary. $totalRecords total records across 16 segments. " +
+                    "Needle 3: $needleStatus | GGUF: $gemmaStatus | Laya: $layaStatus."
                 ActionResult(
                     success = true,
                     intent = "SYSTEM_DIAGNOSTIC_STATUS",
@@ -1336,6 +1393,11 @@ class DexterActionExecutor(
                     entityType = "SYSTEM",
                     data = mapOf(
                         "totalRecords" to totalRecords,
+                        "appRamMb" to appRamMb,
+                        "availRamMb" to availRamMb,
+                        "totalRamMb" to totalRamMb,
+                        "batteryPct" to batteryPct,
+                        "isCharging" to isCharging,
                         "layaStatus" to layaStatus,
                         "needleStatus" to needleStatus,
                         "gemmaStatus" to gemmaStatus
@@ -1343,8 +1405,8 @@ class DexterActionExecutor(
                 )
             }
 
-            // 23. Uniform 16-Segment Matrix CRUD (CREATE / COUNT / LIST / UPDATE / DELETE)
-            "MATRIX_CREATE", "MATRIX_COUNT", "MATRIX_LIST", "MATRIX_UPDATE", "MATRIX_DELETE" -> {
+            // 23. Uniform 16-Segment Matrix CRUD (CREATE / COUNT / LIST / SEARCH / UPDATE / DELETE)
+            "MATRIX_CREATE", "MATRIX_COUNT", "MATRIX_LIST", "MATRIX_SEARCH", "MATRIX_UPDATE", "MATRIX_DELETE" -> {
                 executeMatrixCrud(intent, action.parameters, reqId)
             }
 
@@ -1415,6 +1477,9 @@ class DexterActionExecutor(
     private fun executeMatrixCrud(intent: String, params: Map<String, Any?>, reqId: String): ActionResult {
         val segId = (params["segment"] as? Number)?.toInt() ?: (params["segment_id"] as? Number)?.toInt() ?: 1
         val tableName = (params["table"] as? String)?.trim()?.ifBlank { null }
+        if (tableName != null && !DexterCapabilityMatrix.isValidTableForSegment(segId, tableName)) {
+            return ActionResult(false, intent, "Unknown table '$tableName' for segment #$segId.", errorCode = "UNKNOWN_TABLE")
+        }
         val target = DexterCapabilityMatrix.resolveTarget(segId, tableName)
             ?: return ActionResult(false, intent, "Unknown database segment #$segId.", errorCode = "UNKNOWN_SEGMENT")
         val seg = target.segment
@@ -1442,7 +1507,7 @@ class DexterActionExecutor(
                 )
             }
 
-            "MATRIX_LIST" -> {
+            "MATRIX_LIST", "MATRIX_SEARCH" -> {
                 val rows = dbHelper.listSegment(segId, filterStatus, targetQuery.ifBlank { null }, limit = 5, tableName = target.tableName)
                 if (rows.isEmpty()) {
                     val msg = if (targetQuery.isNotBlank()) {

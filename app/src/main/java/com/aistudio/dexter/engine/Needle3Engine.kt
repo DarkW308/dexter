@@ -55,6 +55,12 @@ class Needle3Engine private constructor(private val context: Context?) {
 
     fun isRuntimeInstalled(): Boolean = processManager?.hasValidCactModel() == true
     fun isDaemonRunning(): Boolean = processManager?.isDaemonActive() == true
+    fun warmUpDaemon() {
+        val pm = processManager ?: return
+        if (pm.hasValidCactModel() && !pm.isDaemonActive() && pm.lastLaunchError == null) {
+            pm.startDaemon()
+        }
+    }
     private val processManager: NeedleProcessManager? by lazy {
         context?.let { NeedleProcessManager(it) }
     }
@@ -413,10 +419,17 @@ class Needle3Engine private constructor(private val context: Context?) {
 
         if (pm.isDaemonActive() && pm.checkHealth()) {
             val env = hc.queryLiveDaemon(userText, requestId)
-            if (env?.action != null) {
-                lastToolCallDiagnostic = "PASS daemon (${env.action.intent})"
+            if (env != null) {
+                lastToolCallDiagnostic = if (env.action != null) {
+                    "PASS daemon (${env.action.intent})"
+                } else {
+                    "FAIL daemon (clarify: ${env.clarificationPrompt})"
+                }
                 return@withContext env
             }
+        } else if (pm.lastLaunchError == null) {
+            // Kick off warm localhost daemon so consecutive commands hit ~1.5s HTTP /complete instead of cold CLI
+            pm.startDaemon()
         }
 
         val oneShot = pm.runOneShotPrompt(userText, maxTokens = 96)

@@ -37,6 +37,8 @@ class LayaEngine private constructor(private val context: Context?) {
         private const val TAG = "LayaEngine"
         private const val MODEL_SUBDIR = "models"
         private const val MODEL_FILENAME = "laya_int8.onnx"
+        private const val PREFS_NAME = "dexter_model_prefs"
+        private const val KEY_ENABLE_LEGACY_LAYA = "enable_legacy_laya"
         private const val IDLE_TIMEOUT_MS = 120_000L // 2 minutes auto-unload to protect 120MB budget
 
         @Volatile
@@ -50,6 +52,10 @@ class LayaEngine private constructor(private val context: Context?) {
 
         fun createForTesting(): LayaEngine {
             return LayaEngine(null)
+        }
+
+        fun createForTesting(context: Context): LayaEngine {
+            return LayaEngine(context)
         }
     }
 
@@ -880,6 +886,32 @@ class LayaEngine private constructor(private val context: Context?) {
             list.contains(MODEL_FILENAME)
         } catch (e: Exception) {
             false
+        }
+    }
+
+    /**
+     * Legacy Laya (554 MB ModernBERT ONNX) is disabled by default so optional downloads on disk
+     * never add ~1.1s latency to the critical voice pipeline unless explicitly opted in.
+     */
+    fun isLegacyLayaEnabled(): Boolean {
+        val ctx = context ?: return false
+        return try {
+            val prefs = ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs?.getBoolean(KEY_ENABLE_LEGACY_LAYA, false) ?: false
+        } catch (_: Throwable) {
+            false
+        }
+    }
+
+    fun setLegacyLayaEnabled(enabled: Boolean) {
+        val ctx = context ?: return
+        try {
+            ctx.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                ?.edit()
+                ?.putBoolean(KEY_ENABLE_LEGACY_LAYA, enabled)
+                ?.apply()
+        } catch (_: Throwable) {
+            // No-op if preferences unavailable
         }
     }
 

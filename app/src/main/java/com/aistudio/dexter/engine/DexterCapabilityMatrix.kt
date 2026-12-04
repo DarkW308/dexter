@@ -518,6 +518,30 @@ object DexterCapabilityMatrix {
 
     fun getSegmentByKey(key: String): SegmentCapability? = BY_KEY[key.lowercase().trim()]
 
+    val ALL_KNOWN_TABLES: Set<String> by lazy {
+        buildSet {
+            for (seg in ALL_SEGMENTS) {
+                add(seg.tableName.lowercase())
+                for (sub in seg.subTables) {
+                    add(sub.tableName.lowercase())
+                }
+            }
+            add("task_occurrences")
+        }
+    }
+
+    fun isKnownTable(tableName: String?): Boolean {
+        val clean = tableName?.trim()?.lowercase() ?: return false
+        return clean in ALL_KNOWN_TABLES
+    }
+
+    fun isValidTableForSegment(segmentId: Int, tableName: String?): Boolean {
+        val seg = BY_ID[segmentId] ?: return false
+        val clean = tableName?.trim()?.lowercase() ?: return false
+        if (clean == seg.tableName.lowercase()) return true
+        return seg.subTables.any { it.tableName.lowercase() == clean }
+    }
+
     private fun toResolvedTarget(seg: SegmentCapability, sub: SubTableSpec? = null): ResolvedMatrixTarget {
         return if (sub != null) {
             ResolvedMatrixTarget(
@@ -899,6 +923,7 @@ object DexterCapabilityMatrix {
             if (!seg.supportedOps.contains(op)) return null
 
             val explicitTable = if (obj.isNull("table")) null else obj.optString("table", "").trim().ifBlank { null }
+            if (explicitTable != null && !isValidTableForSegment(segId, explicitTable)) return null
             val resolved = resolveTarget(segId, explicitTable) ?: return null
             val targetQuery = if (obj.isNull("target_query")) null else obj.optString("target_query", "").trim().ifBlank { null }
             val fieldsMap = mutableMapOf<String, Any?>()
@@ -955,12 +980,16 @@ object DexterCapabilityMatrix {
         targetQuery: String? = null,
         rawFields: Map<String, Any?> = emptyMap()
     ): StructuredMatrixCommand {
+        val explicitTable = tableName?.trim()?.ifBlank { null }
+        if (explicitTable != null && !isValidTableForSegment(segmentId, explicitTable)) {
+            throw ContractValidationError("Hallucinated or unknown table '$explicitTable' rejected for segment #$segmentId.")
+        }
         val normText = DexterIntentRouter.normalizeSpokenText(utterance).ifBlank { utterance.trim() }
         val textTarget = resolveTargetFromText(normText)
-        val resolvedTarget = if (tableName.isNullOrBlank() && textTarget != null && (textTarget.segment.segmentId == segmentId || segmentId <= 0)) {
+        val resolvedTarget = if (explicitTable == null && textTarget != null && (textTarget.segment.segmentId == segmentId || segmentId <= 0)) {
             textTarget
         } else {
-            resolveTarget(segmentId, tableName, normText) ?: textTarget ?: resolveTarget(segmentId)
+            resolveTarget(segmentId, explicitTable, normText) ?: textTarget ?: resolveTarget(segmentId)
         }
         val finalSegId = resolvedTarget?.segment?.segmentId ?: segmentId
         val finalTable = resolvedTarget?.subTable?.tableName ?: tableName
