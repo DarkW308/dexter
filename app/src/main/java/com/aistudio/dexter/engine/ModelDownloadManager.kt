@@ -23,7 +23,9 @@ data class ModelInfo(
     val role: String,
     val compatibilityNote: String,
     val isInstalled: Boolean,
-    val installedSizeBytes: Long = 0L
+    val installedSizeBytes: Long = 0L,
+    val requiresHighRam: Boolean = false,
+    val isHardwareSupported: Boolean = true
 )
 
 sealed class ModelDownloadState {
@@ -37,7 +39,7 @@ sealed class ModelDownloadState {
  * ModelDownloadManager
  *
  * Manages downloading, updating, and removing on-device Edge AI models from Hugging Face
- * for offline execution on resource-constrained devices (MediaTek Helio P60 / Android 8.1+).
+ * for offline execution across Android 8.1+ devices (Lite and Standard+ RAM tiers).
  * Enables the base APK to remain slim (<40 MB) while downloading real neural weights
  * on first launch into local private storage (100% offline with zero cloud telemetry).
  */
@@ -49,6 +51,7 @@ class ModelDownloadManager private constructor(private val context: Context) {
         const val KEY_ACTIVE_CONVERSATIONAL_MODEL = "active_conversational_gguf"
         const val MODEL_GEMMA3_270M = "gemma3_270m"
         const val MODEL_QWEN25_05B = "qwen25_05b"
+        const val MODEL_QWEN25_15B = "qwen25_15b"
         const val MIN_VALID_MODEL_BYTES = 1024L * 1024L
         const val MIN_VALID_TOKENIZER_BYTES = 10L * 1024L
 
@@ -101,6 +104,9 @@ class ModelDownloadManager private constructor(private val context: Context) {
     val qwenTargetFile: File
         get() = File(context.filesDir, "models/qwen2.5-0.5b-instruct-q4_k_m.gguf")
 
+    val qwen15bTargetFile: File
+        get() = File(context.filesDir, "models/qwen2.5-1.5b-instruct-q4_k_m.gguf")
+
     val layaTargetFile: File
         get() = File(context.filesDir, "models/laya_int8.onnx")
 
@@ -114,30 +120,46 @@ class ModelDownloadManager private constructor(private val context: Context) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
     }
 
+    private fun conversationalModelFiles(): Map<String, File> = linkedMapOf(
+        MODEL_QWEN25_15B to qwen15bTargetFile,
+        MODEL_QWEN25_05B to qwenTargetFile,
+        MODEL_GEMMA3_270M to gemmaTargetFile
+    )
+
+    fun isConversationalBrainId(modelId: String): Boolean = modelId in conversationalModelFiles()
+
     fun getActiveConversationalModelId(): String {
         val saved = prefs.getString(KEY_ACTIVE_CONVERSATIONAL_MODEL, MODEL_GEMMA3_270M) ?: MODEL_GEMMA3_270M
-        return if (saved == MODEL_QWEN25_05B) MODEL_QWEN25_05B else MODEL_GEMMA3_270M
+        val isStd = DeviceHardwareProfile.isStandardPlusDevice(context)
+        if (saved == MODEL_QWEN25_15B && !isStd) return MODEL_QWEN25_05B
+        return if (isConversationalBrainId(saved)) saved else MODEL_GEMMA3_270M
     }
 
     fun setActiveConversationalModelId(modelId: String) {
-        val canonical = if (modelId == MODEL_QWEN25_05B) MODEL_QWEN25_05B else MODEL_GEMMA3_270M
+        val canonical = when {
+            modelId == MODEL_QWEN25_15B && DeviceHardwareProfile.isStandardPlusDevice(context) -> MODEL_QWEN25_15B
+            modelId == MODEL_QWEN25_05B -> MODEL_QWEN25_05B
+            else -> MODEL_GEMMA3_270M
+        }
         prefs.edit().putString(KEY_ACTIVE_CONVERSATIONAL_MODEL, canonical).apply()
         Gemma3Engine.getInstance(context).unloadSession()
     }
 
     /**
      * Resolves the active conversational GGUF file on disk, honoring the user's brain selector
-     * while seamlessly falling back if only the alternate GGUF preset is downloaded (>1 MB).
+     * while seamlessly falling back if another downloaded GGUF preset is available (>1 MB).
      */
     fun getActiveConversationalFile(): File {
+        val files = conversationalModelFiles()
         val preferredId = getActiveConversationalModelId()
-        val preferredFile = if (preferredId == MODEL_QWEN25_05B) qwenTargetFile else gemmaTargetFile
+        val preferredFile = files[preferredId] ?: gemmaTargetFile
         if (isValidDiskModelFile(preferredFile, MIN_VALID_MODEL_BYTES)) {
             return preferredFile
         }
-        val alternateFile = if (preferredId == MODEL_QWEN25_05B) gemmaTargetFile else qwenTargetFile
-        if (isValidDiskModelFile(alternateFile, MIN_VALID_MODEL_BYTES)) {
-            return alternateFile
+        for ((id, candidate) in files) {
+            if (id != preferredId && (id != MODEL_QWEN25_15B || DeviceHardwareProfile.isStandardPlusDevice(context))) {
+                if (isValidDiskModelFile(candidate, MIN_VALID_MODEL_BYTES)) return candidate
+            }
         }
         return preferredFile
     }
@@ -170,19 +192,24 @@ class ModelDownloadManager private constructor(private val context: Context) {
     fun getPresetModels(): List<ModelInfo> {
         val gemmaFile = gemmaTargetFile
         val qwenFile = qwenTargetFile
+        val qwen15bFile = qwen15bTargetFile
         val layaFile = layaTargetFile
         val tokenizerFile = tokenizerTargetFile
         val needleFile = needleTargetFile
 
+        val isStdDevice = DeviceHardwareProfile.isStandardPlusDevice(context)
+
         // Verification checks: >1 MB for binary weights, >10 KB for tokenizer.json
         val gemmaInstalled = isValidDiskModelFile(gemmaFile, MIN_VALID_MODEL_BYTES)
         val qwenInstalled = isValidDiskModelFile(qwenFile, MIN_VALID_MODEL_BYTES)
+        val qwen15bInstalled = isValidDiskModelFile(qwen15bFile, MIN_VALID_MODEL_BYTES)
         val layaInstalled = isValidDiskModelFile(layaFile, MIN_VALID_MODEL_BYTES)
         val tokenizerInstalled = isValidDiskModelFile(tokenizerFile, MIN_VALID_TOKENIZER_BYTES)
         val needleInstalled = isValidDiskModelFile(needleFile, MIN_VALID_MODEL_BYTES)
 
         val gemmaSize = if (gemmaInstalled) gemmaFile.length() else 0L
         val qwenSize = if (qwenInstalled) qwenFile.length() else 0L
+        val qwen15bSize = if (qwen15bInstalled) qwen15bFile.length() else 0L
         val layaSize = if (layaInstalled) layaFile.length() else 0L
         val tokenizerSize = if (tokenizerInstalled) tokenizerFile.length() else 0L
         val needleSize = if (needleInstalled) needleFile.length() else 0L
@@ -196,23 +223,38 @@ class ModelDownloadManager private constructor(private val context: Context) {
                 format = "GGUF INT4",
                 targetFile = gemmaFile,
                 estimatedSizeMb = 241.0,
-                role = "Lite / Fast Conversational Brain (Vivo V11 & 4–6 GB RAM)",
+                role = "Lite / Fast Conversational Brain (<6 GB RAM · 1024 ctx)",
                 compatibilityNote = "SmolLM llama.cpp JNI · Low RAM footprint · Token streaming",
                 isInstalled = gemmaInstalled,
                 installedSizeBytes = gemmaSize
             ),
             ModelInfo(
                 id = MODEL_QWEN25_05B,
-                name = "Qwen 2.5 0.5B Instruct (Smart Jarvis)",
+                name = "Qwen 2.5 0.5B Instruct (Balanced)",
                 repoId = "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
                 downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
                 format = "GGUF Q4_K_M",
                 targetFile = qwenFile,
                 estimatedSizeMb = 398.0,
-                role = "Smart Jarvis Conversational Brain (Moto & 6–8 GB+ RAM)",
+                role = "Balanced Jarvis Conversational Brain (1024/2048 adaptive ctx)",
                 compatibilityNote = "SmolLM llama.cpp JNI · Higher instruction IQ · Token streaming",
                 isInstalled = qwenInstalled,
                 installedSizeBytes = qwenSize
+            ),
+            ModelInfo(
+                id = MODEL_QWEN25_15B,
+                name = "Qwen 2.5 1.5B Instruct (Pro Tier)",
+                repoId = "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+                downloadUrl = "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                format = "GGUF Q4_K_M",
+                targetFile = qwen15bFile,
+                estimatedSizeMb = 986.0,
+                role = "Pro Jarvis Synthesizer (Moto Edge 20 Fusion+ · 2048 ctx)",
+                compatibilityNote = if (isStdDevice) "6GB+ RAM verified · Rich deep reasoning & RAG synthesis" else "Requires 6GB+ RAM",
+                isInstalled = qwen15bInstalled,
+                installedSizeBytes = qwen15bSize,
+                requiresHighRam = true,
+                isHardwareSupported = isStdDevice
             ),
             ModelInfo(
                 id = "needle3",
@@ -391,7 +433,7 @@ class ModelDownloadManager private constructor(private val context: Context) {
                     // If Laya ONNX, reload session; if conversational GGUF, activate or reload
                     if (modelId == "laya") {
                         LayaEngine.getInstance(context).reload()
-                    } else if (modelId == MODEL_GEMMA3_270M || modelId == MODEL_QWEN25_05B) {
+                    } else if (isConversationalBrainId(modelId)) {
                         setActiveConversationalModelId(modelId)
                     }
 
@@ -449,7 +491,7 @@ class ModelDownloadManager private constructor(private val context: Context) {
             val deleted = model.targetFile.delete()
             if (modelId == "laya") {
                 LayaEngine.getInstance(context).reload()
-            } else if (modelId == MODEL_GEMMA3_270M || modelId == MODEL_QWEN25_05B) {
+            } else if (isConversationalBrainId(modelId)) {
                 Gemma3Engine.getInstance(context).unloadSession()
             }
             return deleted

@@ -179,8 +179,8 @@ fun AppleSettingsRow(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(start = if (icon != null) 60.dp else 16.dp)
-                    .height(0.5.dp)
-                    .background(AppleHairlineLight)
+                    .height(1.dp)
+                    .background(AppleHairline)
             )
         }
     }

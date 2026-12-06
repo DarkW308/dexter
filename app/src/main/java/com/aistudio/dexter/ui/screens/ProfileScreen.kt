@@ -1,6 +1,7 @@
 package com.aistudio.dexter.ui.screens
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -46,6 +47,7 @@ fun ProfileScreen(
     onExportBackup: () -> Unit,
     onImportBackup: () -> Unit,
     onPurgeDomains: (domains: List<String>) -> Unit,
+    onClearDemoData: () -> Unit = {},
     onFactoryReset: () -> Unit,
     onOpenVoiceLab: () -> Unit = {}
 ) {
@@ -55,6 +57,7 @@ fun ProfileScreen(
     var showCurrencyDialog by remember { mutableStateOf(false) }
     var showDatePatternDialog by remember { mutableStateOf(false) }
     var showPurgeDialog by remember { mutableStateOf(false) }
+    var showClearDemoDialog by remember { mutableStateOf(false) }
     var showResetDialog by remember { mutableStateOf(false) }
 
     val currentLang = remember(preferences.languageCode) {
@@ -442,6 +445,26 @@ fun ProfileScreen(
 
                         HorizontalDivider(color = DexterSurfaceVariant.copy(alpha = 0.5f))
 
+                        // Reset / Clear Demo Data
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showClearDemoDialog = true }
+                                .padding(vertical = 4.dp)
+                                .testTag("btn_clear_demo_data"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Reset / Clear Demo Data", color = DexterWarning, fontWeight = FontWeight.SemiBold, fontSize = 15.sp)
+                                Text("Clear demo & user records, reset Primary Account to ₹0, and keep your safety guardrails intact", color = DexterOnSurfaceVariant, fontSize = 12.sp)
+                            }
+                            Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = "Clear Demo Data", tint = DexterWarning)
+                        }
+
+                        HorizontalDivider(color = DexterSurfaceVariant.copy(alpha = 0.5f))
+
                         // Factory Reset
                         Row(
                             modifier = Modifier
@@ -516,19 +539,25 @@ fun ProfileScreen(
             title = { Text("Choose Avatar", color = DexterOnBackground, fontWeight = FontWeight.Bold) },
             text = {
                 LazyVerticalGrid(
-                    columns = GridCells.Fixed(4),
+                    columns = GridCells.Adaptive(minSize = 54.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(200.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                        .heightIn(min = 160.dp, max = 260.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     items(SupportedPreferences.avatarEmojis) { emoji ->
+                        val isSelected = preferences.avatarEmoji == emoji
                         Box(
                             modifier = Modifier
-                                .size(52.dp)
+                                .size(54.dp)
                                 .clip(RoundedCornerShape(12.dp))
-                                .background(if (preferences.avatarEmoji == emoji) DexterPrimary.copy(alpha = 0.3f) else DexterSurfaceVariant)
+                                .background(if (isSelected) DexterPrimary.copy(alpha = 0.28f) else DexterSurfaceVariant)
+                                .border(
+                                    width = if (isSelected) 1.5.dp else 1.dp,
+                                    color = if (isSelected) DexterPrimary else AppleHairline,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
                                 .clickable {
                                     onUpdateAvatar(emoji)
                                     showAvatarDialog = false
@@ -880,6 +909,46 @@ fun ProfileScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showPurgeDialog = false }) {
+                    Text("Cancel", color = DexterOnSurfaceVariant)
+                }
+            },
+            containerColor = DexterSurface
+        )
+    }
+
+    // Reset / Clear Demo Data Dialog
+    if (showClearDemoDialog) {
+        AlertDialog(
+            onDismissRequest = { showClearDemoDialog = false },
+            title = {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(Icons.Default.Warning, contentDescription = null, tint = DexterWarning)
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Reset / Clear Demo Data?", color = DexterWarning, fontWeight = FontWeight.Bold)
+                }
+            },
+            text = {
+                Text(
+                    "Clears all user and demo records across Segments 1–14 and 16, resets Primary Account balance to ₹0, rebuilds FTS5 indexes, clears working memory, and logs a live device SYSTEM_INIT event.\n\nYour 3 default system guardrails and user preferences remain intact.",
+                    color = DexterOnBackground,
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onClearDemoData()
+                        showClearDemoDialog = false
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = DexterWarning),
+                    modifier = Modifier.testTag("btn_confirm_clear_demo")
+                ) {
+                    Text("Yes, Clear Demo Data", color = Color.Black, fontWeight = FontWeight.Bold)
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClearDemoDialog = false }) {
                     Text("Cancel", color = DexterOnSurfaceVariant)
                 }
             },

@@ -82,7 +82,8 @@ data class HabitMatch(
 data class KnowledgeMatch(
     val title: String,
     val content: String,
-    val category: String = "Personal Profile"
+    val category: String = "Personal Profile",
+    val isCoreMemory: Boolean = false
 )
 
 data class CaptureMatch(
@@ -273,6 +274,20 @@ object DexterIntentRouter {
             ) || (lower.contains(Regex("\\bram\\b")) && lower.contains(Regex("\\b(?:usage|consume|consumed|consuming|used|free|memory|battery|device|system|app|this)\\b"))))
         ) {
             return ParsedIntent("SYSTEM_DIAGNOSTIC_STATUS")
+        }
+
+        // 2.06 Durable Personal Fact Learning ("remember that I...", "my work shift is...", "my preference is...")
+        val coreFactMatch = extractKnowledgeVault(text)
+        if (coreFactMatch != null && coreFactMatch.isCoreMemory) {
+            return ParsedIntent(
+                intent = "SAVE_KNOWLEDGE",
+                parameters = mapOf(
+                    "title" to coreFactMatch.title,
+                    "content" to coreFactMatch.content,
+                    "category" to coreFactMatch.category,
+                    "is_core_memory" to true
+                )
+            )
         }
 
         // 2a. Generic 16-Segment COUNT queries ("how many tasks are pending", "count my goals", etc.)
@@ -633,7 +648,8 @@ object DexterIntentRouter {
                 parameters = mapOf(
                     "title" to knowledgeMatch.title,
                     "content" to knowledgeMatch.content,
-                    "category" to knowledgeMatch.category
+                    "category" to knowledgeMatch.category,
+                    "is_core_memory" to knowledgeMatch.isCoreMemory
                 )
             )
         }
@@ -1954,11 +1970,38 @@ object DexterIntentRouter {
 
     fun extractKnowledgeVault(text: String): KnowledgeMatch? {
         val trimmed = text.trim()
+        val lower = trimmed.lowercase()
+
+        // Explicit durable personal facts ("my work shift is...", "my preference is...", "i prefer...")
+        val personalFactPattern = Pattern.compile(
+            "^(?:remember(?:\\s+that)?\\s+(?:i\\s+|my\\s+)|keep\\s+in\\s+mind(?:\\s+that)?\\s+|" +
+                "(?:my\\s+(?:work\\s+shift|shift|schedule|routine|preference|preferences|diet|allergy|allergies|" +
+                "sleep\\s+target|focus\\s+hours?|office|timezone|role|job|name|birthday)\\s+(?:is|are))|" +
+                "(?:i\\s+(?:prefer|always|never|work\\s+from|sleep\\s+at|wake\\s+up\\s+at)\\s+))(.+)$",
+            Pattern.CASE_INSENSITIVE
+        )
+        if (personalFactPattern.matcher(trimmed).find()) {
+            val cleanedFact = trimmed
+                .replace(Regex("^(?:remember(?:\\s+that)?|keep\\s+in\\s+mind(?:\\s+that)?)\\s+", RegexOption.IGNORE_CASE), "")
+                .trim()
+                .replaceFirstChar { it.uppercase() }
+            if (cleanedFact.isNotBlank()) {
+                val category = when {
+                    lower.contains("shift") || lower.contains("work") || lower.contains("focus") || lower.contains("schedule") -> "Work & Schedule"
+                    lower.contains("prefer") || lower.contains("diet") || lower.contains("allergy") -> "Preferences"
+                    else -> "Core Identity"
+                }
+                val title = if (cleanedFact.length > 36) cleanedFact.take(36).trim() + "..." else cleanedFact
+                return KnowledgeMatch(title = title, content = cleanedFact, category = category, isCoreMemory = true)
+            }
+        }
+
         val p = Pattern.compile("^(?:remember that|save note|store note|save memory|vault remember)\\s+(.+)$", Pattern.CASE_INSENSITIVE).matcher(trimmed)
         if (p.find()) {
             val content = p.group(1)?.trim() ?: return null
             val title = if (content.length > 30) content.take(30).trim() + "..." else content
-            return KnowledgeMatch(title = title, content = content)
+            val isCore = content.lowercase().let { it.startsWith("i ") || it.startsWith("my ") }
+            return KnowledgeMatch(title = title, content = content, isCoreMemory = isCore)
         }
         return null
     }

@@ -137,13 +137,13 @@ class NeedlePlannerEngine(
                     "Phase 1: Topic Scope & Literature Survey",
                     "Phase 2: Technical Architecture & Experimentation",
                     "Phase 3: Presentation Deck & Visual Diagrams",
-                    "Phase 4: Mock Rehearsal & Final Delivery"
+                    "Phase 4: Timed Rehearsal & Final Delivery"
                 ),
                 tasks = listOf(
                     Pair("Read 3 IEEE research papers on the topic", Priority.HIGH),
                     Pair("Draft abstract and slide structure outline", Priority.HIGH),
                     Pair("Build demo code walkthrough on device", Priority.NORMAL),
-                    Pair("Complete 15-minute mock presentation with timer", Priority.HIGH),
+                    Pair("Complete 15-minute timed presentation rehearsal", Priority.HIGH),
                     Pair("Submit final presentation deck to professor", Priority.CRITICAL)
                 ),
                 notificationTitle = "Plan Ready: '$title' generated with 4 milestones and 5 tasks."

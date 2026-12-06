@@ -5036,7 +5036,7 @@ private fun PeopleRelationshipsView(
                         value = name,
                         onValueChange = { name = it },
                         label = { Text("Full Name") },
-                        placeholder = { Text("e.g. Rahul Verma") },
+                        placeholder = { Text("e.g. Alex Carter") },
                         modifier = Modifier.fillMaxWidth().testTag("input_contact_name"),
                         shape = RoundedCornerShape(12.dp),
                         colors = OutlinedTextFieldDefaults.colors(
@@ -5122,7 +5122,7 @@ private fun PeopleRelationshipsView(
                             value = birthday,
                             onValueChange = { birthday = it },
                             label = { Text("Birthday") },
-                            placeholder = { Text("Nov 14") },
+                            placeholder = { Text("MMM dd") },
                             modifier = Modifier.weight(1f),
                             shape = RoundedCornerShape(12.dp),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -12484,12 +12484,24 @@ private fun SystemDiagnosticsView(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
+                        Row(
+                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             Text("⚙️", fontSize = 24.sp)
                             Spacer(modifier = Modifier.width(10.dp))
                             Column {
-                                Text("Vivo V11 Hardware Telemetry", color = DexterOnBackground, fontWeight = FontWeight.Bold, fontSize = 16.sp)
-                                Text("RAM Budget: ≤ 120 MB", color = Color(0xFFA0A5BD), fontSize = 12.sp)
+                                Text(
+                                    "${diag.deviceName} Telemetry",
+                                    color = DexterOnBackground,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 15.sp
+                                )
+                                Text(
+                                    "${diag.osAndAbi} · ${diag.socOrHardware}",
+                                    color = Color(0xFFA0A5BD),
+                                    fontSize = 11.sp
+                                )
                             }
                         }
                         Button(
@@ -12509,27 +12521,28 @@ private fun SystemDiagnosticsView(
 
                     Spacer(modifier = Modifier.height(16.dp))
 
-                    // RAM Gauge
+                    val budgetMb = diag.ramBudgetMb.coerceAtLeast(1)
+                    val ramPct = ((diag.ramUsedMb.toFloat() / budgetMb) * 100).toInt()
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
                         Text("Active App Memory", color = DexterOnBackground, fontSize = 13.sp)
                         Text(
-                            text = "${diag.ramUsedMb} MB / ${diag.ramBudgetMb} MB (${((diag.ramUsedMb.toFloat() / diag.ramBudgetMb) * 100).toInt()}%)",
-                            color = if (diag.ramUsedMb <= 100) DexterSuccess else DexterWarning,
+                            text = "${diag.ramUsedMb} MB / $budgetMb MB ($ramPct%)",
+                            color = if (diag.ramUsedMb <= budgetMb) DexterSuccess else DexterWarning,
                             fontSize = 13.sp,
                             fontWeight = FontWeight.Bold
                         )
                     }
                     Spacer(modifier = Modifier.height(6.dp))
                     LinearProgressIndicator(
-                        progress = { (diag.ramUsedMb.toFloat() / diag.ramBudgetMb).coerceIn(0f, 1f) },
+                        progress = { (diag.ramUsedMb.toFloat() / budgetMb).coerceIn(0f, 1f) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(10.dp)
                             .clip(RoundedCornerShape(5.dp)),
-                        color = if (diag.ramUsedMb <= 100) DexterSuccess else DexterWarning,
+                        color = if (diag.ramUsedMb <= budgetMb) DexterSuccess else DexterWarning,
                         trackColor = DexterSurfaceVariant
                     )
 
@@ -12537,15 +12550,52 @@ private fun SystemDiagnosticsView(
                     HorizontalDivider(color = DexterSurfaceVariant)
                     Spacer(modifier = Modifier.height(10.dp))
 
+                    val batteryLabel = if (diag.batteryPercent >= 0) "${diag.batteryPercent}%" else "Unknown"
+                    val chargingLabel = if (diag.isCharging) " (Charging)" else ""
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Text("SQLite Database Size: ${diag.dbSizeKb} KB", color = Color(0xFFA0A5BD), fontSize = 12.sp)
-                        Text("Mode: Write-Ahead Logging (WAL)", color = DexterPrimary, fontSize = 12.sp)
+                        Text(
+                            "Device RAM: ${diag.availRamMb} / ${diag.totalRamMb} MB free",
+                            color = Color(0xFFA0A5BD),
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "Battery: $batteryLabel$chargingLabel",
+                            color = Color(0xFFA0A5BD),
+                            fontSize = 12.sp
+                        )
                     }
                     Spacer(modifier = Modifier.height(4.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            "Storage: ${diag.availStorageMb} / ${diag.totalStorageMb} MB free",
+                            color = Color(0xFFA0A5BD),
+                            fontSize = 12.sp
+                        )
+                        Text(
+                            "SQLite DB: ${diag.dbSizeKb} KB (${diag.totalRecords} rows)",
+                            color = Color(0xFFA0A5BD),
+                            fontSize = 12.sp
+                        )
+                    }
+                    Spacer(modifier = Modifier.height(4.dp))
+                    Text(
+                        "Mode: ${if (diag.walMode) "Write-Ahead Logging (WAL)" else "Standard Journal"} · Integrity: ${diag.integrityStatus}",
+                        color = DexterPrimary,
+                        fontSize = 12.sp
+                    )
+                    Spacer(modifier = Modifier.height(4.dp))
                     Text("Model Status: ${diag.modelStatus}", color = DexterPrimaryGlow, fontSize = 12.sp)
+                    if (diag.perSegmentCounts.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(6.dp))
+                        val segCountsText = (1..16).joinToString(" · ") { seg -> "S$seg:${diag.perSegmentCounts[seg] ?: 0}" }
+                        Text("Segments: $segCountsText", color = Color(0xFFA0A5BD), fontSize = 11.sp)
+                    }
                 }
             }
         }

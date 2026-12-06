@@ -33,11 +33,6 @@ class FinanceRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelpe
 
         val id = dbHelper.insertWithIdempotencyAndUndo("finance_transactions", 4, requestId, values)
 
-        if (id > 0) {
-            val delta = if (type.uppercase().trim() == "CREDIT") amountMinor else -amountMinor
-            writableDb.execSQL("UPDATE finance_accounts SET balance_minor = balance_minor + ? WHERE name = 'Primary Account'", arrayOf(delta))
-        }
-
         return FinanceTransaction(
             id = if (id > 0) id else 1L,
             amountMinor = amountMinor,
@@ -76,6 +71,13 @@ class FinanceRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelpe
             }
         }
         return list
+    }
+
+    fun getPrimaryBalanceMinor(): Long {
+        val db = readableDb
+        db.rawQuery("SELECT balance_minor FROM finance_accounts ORDER BY id ASC LIMIT 1", null).use { c ->
+            return if (c.moveToFirst() && !c.isNull(0)) c.getLong(0) else 0L
+        }
     }
 
     fun getNetBalance(): Long {

@@ -463,7 +463,7 @@ data class BriefingItem(
     val dateString: String = "",
     val tasksCount: Int = 0,
     val spentMinor: Long = 0L,
-    val weatherText: String = "28°C Sunny"
+    val weatherText: String = "Offline (no weather)"
 ) : Serializable {
     val formattedSpent: String
         get() = "₹" + String.format(Locale.US, "%,.2f", spentMinor / 100.0)
@@ -473,7 +473,7 @@ data class MorningBriefingReport(
     val title: String = "🌅 Morning Briefing",
     val dateString: String = "",
     val executiveSummary: String = "",
-    val weatherText: String = "28°C Sunny & Clear",
+    val weatherText: String = "Offline (no weather)",
     // Previous Day's Summarized Inputs:
     val yesterdayCompletedTasks: List<TaskItem> = emptyList(),
     val yesterdayCompletedCount: Int = 0,
@@ -482,7 +482,7 @@ data class MorningBriefingReport(
     val yesterdayIntakeCount: Int = 0,
     val yesterdaySpentMinor: Long = 0L,
     val lastNightSleep: SleepItem? = null,
-    val yesterdayWaterMl: Int = 2500,
+    val yesterdayWaterMl: Int = 0,
     val habitsMaintainedCount: Int = 0,
     // Today's Schedules & Focus:
     val todayScheduleBlocks: List<ScheduleBlockItem> = emptyList(),
@@ -502,7 +502,7 @@ data class MorningBriefingReport(
     val sleepSummary: String
         get() = lastNightSleep?.let {
             "${it.durationText} (${it.qualityLabel}, ${it.qualityRating}★)"
-        } ?: "7h 20m (Restful, 5★)"
+        } ?: "No sleep logged"
 }
 
 data class EndOfDaySummaryReport(
@@ -515,7 +515,7 @@ data class EndOfDaySummaryReport(
     val completionPercentage: Int = 0,
     val activeProjects: List<ProjectItem> = emptyList(),
     val activeGoals: List<GoalItem> = emptyList(),
-    val waterMl: Int = 2400,
+    val waterMl: Int = 0,
     val sleep: SleepItem? = null,
     val mood: MoodItem? = null,
     val habitsMaintainedCount: Int = 0,
@@ -529,7 +529,7 @@ data class EndOfDaySummaryReport(
     val sleepSummary: String
         get() = sleep?.let {
             "${it.durationText} (${it.qualityLabel}, ${it.qualityRating}★)"
-        } ?: "7h 20m (Restful)"
+        } ?: "No sleep logged"
 }
 
 data class RuleItem(
@@ -540,11 +540,22 @@ data class RuleItem(
 ) : Serializable
 
 data class DiagnosticsInfo(
-    val ramUsedMb: Int = 84,
-    val ramBudgetMb: Int = 120,
-    val dbSizeKb: Long = 324L,
+    val deviceName: String = "Android Device",
+    val osAndAbi: String = "",
+    val socOrHardware: String = "",
+    val ramUsedMb: Int = 0,
+    val availRamMb: Int = 0,
+    val totalRamMb: Int = 0,
+    val ramBudgetMb: Int = 160,
+    val batteryPercent: Int = -1,
+    val isCharging: Boolean = false,
+    val availStorageMb: Long = 0L,
+    val totalStorageMb: Long = 0L,
+    val dbSizeKb: Long = 0L,
+    val totalRecords: Int = 0,
+    val perSegmentCounts: Map<Int, Int> = emptyMap(),
     val walMode: Boolean = true,
-    val modelStatus: String = "Needle 3 Offline (Ready)",
+    val modelStatus: String = "",
     val integrityStatus: String = "OK"
 ) : Serializable
 

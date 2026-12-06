@@ -70,22 +70,57 @@ class JournalRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelpe
         )
         cursor.use {
             while (it.moveToNext()) {
-                list.add(
-                    JournalEntry(
-                        id = it.getLong(0),
-                        title = it.getString(1) ?: "",
-                        content = it.getString(2) ?: "",
-                        mood = it.getString(3) ?: "Calm",
-                        category = it.getString(4) ?: "General",
-                        source = it.getString(5) ?: "APP",
-                        createdAt = it.getLong(6),
-                        actorType = it.getString(7) ?: "USER"
-                    )
-                )
+                list.add(readJournalCursor(it))
             }
         }
         return list
     }
+
+    fun searchNotes(query: String, limit: Int = 50): List<JournalEntry> {
+        val clean = query.trim()
+        if (clean.isBlank()) return listNotes(limit)
+        val db = readableDb
+        val list = mutableListOf<JournalEntry>()
+        val fts = DexterDatabaseHelper.sanitizeFtsQuery(clean)
+        if (fts.isNotBlank()) {
+            try {
+                db.rawQuery(
+                    """
+                    SELECT j.id, j.title, j.content, j.mood, j.category, j.source, j.created_at, j.actor_type
+                    FROM journal_entries j
+                    JOIN journal_fts f ON j.id = f.rowid
+                    WHERE journal_fts MATCH ?
+                    ORDER BY bm25(journal_fts) ASC
+                    LIMIT ?
+                    """.trimIndent(),
+                    arrayOf(fts, limit.toString())
+                ).use { c ->
+                    while (c.moveToNext()) list.add(readJournalCursor(c))
+                }
+            } catch (_: Exception) { }
+        }
+        if (list.isEmpty()) {
+            val q = "%$clean%"
+            db.rawQuery(
+                "SELECT id, title, content, mood, category, source, created_at, actor_type FROM journal_entries WHERE title LIKE ? OR content LIKE ? ORDER BY created_at DESC LIMIT ?",
+                arrayOf(q, q, limit.toString())
+            ).use { c ->
+                while (c.moveToNext()) list.add(readJournalCursor(c))
+            }
+        }
+        return list
+    }
+
+    private fun readJournalCursor(it: Cursor) = JournalEntry(
+        id = it.getLong(0),
+        title = it.getString(1) ?: "",
+        content = it.getString(2) ?: "",
+        mood = it.getString(3) ?: "Calm",
+        category = it.getString(4) ?: "General",
+        source = it.getString(5) ?: "APP",
+        createdAt = it.getLong(6),
+        actorType = it.getString(7) ?: "USER"
+    )
 
     fun getWordCountToday(): Int {
         val db = readableDb

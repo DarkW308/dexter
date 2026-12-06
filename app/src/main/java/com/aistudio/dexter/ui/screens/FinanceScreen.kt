@@ -609,37 +609,39 @@ fun FinanceScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
-                    // Authentic Excel Formula Bar (fx)
+                    // Authentic Excel Formula Bar (fx) — horizontally scrollable to prevent numeric clipping
                     Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .border(1.dp, Color(0xFF2E3250), RoundedCornerShape(8.dp)),
+                            .border(1.dp, AppleHairline, RoundedCornerShape(8.dp)),
                         shape = RoundedCornerShape(8.dp),
-                        color = Color(0xFF17192A)
+                        color = AppleCardBackground
                     ) {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                                .padding(horizontal = 10.dp, vertical = 8.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
                                 text = "fx",
-                                color = Color(0xFF69F0AE),
+                                color = DexterSuccess,
                                 fontSize = 12.sp,
                                 fontWeight = FontWeight.Black,
                                 fontFamily = FontFamily.Monospace,
                                 modifier = Modifier.padding(end = 8.dp)
                             )
                             VerticalDivider(
-                                color = Color(0xFF2E3250),
+                                color = AppleHairline,
                                 modifier = Modifier
-                                    .height(14.dp)
-                                    .padding(end = 8.dp)
+                                    .height(16.dp)
+                                    .padding(end = 10.dp)
                             )
                             Row(
-                                modifier = Modifier.weight(1f),
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
@@ -647,21 +649,35 @@ fun FinanceScreen(
                                     color = DexterError,
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                VerticalDivider(
+                                    color = AppleHairline,
+                                    modifier = Modifier.height(12.dp)
                                 )
                                 Text(
                                     text = "=SUM(CR): +₹${formatCurrency(visibleCreditsMinor)}",
                                     color = DexterSuccess,
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                                VerticalDivider(
+                                    color = AppleHairline,
+                                    modifier = Modifier.height(12.dp)
                                 )
                                 Text(
                                     text = "NET: ₹${formatCurrency(visibleNetMinor)}",
                                     color = DexterOnBackground,
                                     fontSize = 11.sp,
                                     fontFamily = FontFamily.Monospace,
-                                    fontWeight = FontWeight.Bold
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
                                 )
                             }
                         }
@@ -733,8 +749,8 @@ fun FinanceScreen(
                             .padding(horizontal = 16.dp, vertical = 6.dp)
                             .testTag("excel_transaction_table"),
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color(0xFF181A2D)),
-                        border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF2B2E4A))
+                        colors = CardDefaults.cardColors(containerColor = AppleCardBackground),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, AppleHairline)
                     ) {
                         Column {
                             // Horizontal scrollable table container
@@ -748,9 +764,9 @@ fun FinanceScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .height(38.dp)
-                                            .background(Color(0xFF131524))
-                                            .border(width = 0.5.dp, color = Color(0xFF2C3150)),
+                                            .height(40.dp)
+                                            .background(AppleElevatedSurface)
+                                            .border(width = 0.5.dp, color = AppleHairline),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         // Column 0: Index #
@@ -848,19 +864,20 @@ fun FinanceScreen(
                                         )
                                     }
 
-                                    // 2. Data Rows (Compact & Zebra-Striped)
+                                    // 2. Data Rows (Adaptive minHeight + Zebra-Striped + Intrinsic height so cell dividers & text never clip)
                                     sortedTransactions.forEachIndexed { index, tx ->
                                         val isEven = index % 2 == 0
-                                        val rowBg = if (isEven) Color(0xFF1E2137) else Color(0xFF17192C)
+                                        val rowBg = if (isEven) AppleCardBackground else Color(0xFF171E2B)
                                         val isSelected = selectedTxForDetails?.id == tx.id
 
                                         val rowModifier = Modifier
                                             .fillMaxWidth()
-                                            .height(tableDensity.rowHeightDp.dp)
-                                            .background(if (isSelected) Color(0xFF293256) else rowBg)
+                                            .height(IntrinsicSize.Min)
+                                            .heightIn(min = tableDensity.rowHeightDp.dp)
+                                            .background(if (isSelected) Color(0xFF1E3250) else rowBg)
                                             .border(
                                                 width = if (isSelected) 1.5.dp else 0.5.dp,
-                                                color = if (isSelected) DexterPrimary else Color(0xFF282C48)
+                                                color = if (isSelected) DexterPrimary else AppleHairline
                                             )
                                             .clickable { selectedTxForDetails = tx }
                                             .testTag("excel_row_${tx.id}")

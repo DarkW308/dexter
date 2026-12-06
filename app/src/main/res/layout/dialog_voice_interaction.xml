@@ -1,294 +1,363 @@
 <?xml version="1.0" encoding="utf-8"?>
-<RelativeLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:app="http://schemas.android.com/apk/res-auto"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
     android:background="@color/dexter_modal_scrim"
-    android:padding="20dp">
+    android:fitsSystemWindows="true"
+    android:orientation="vertical">
 
-    <!-- Top Bar with Close Button -->
+    <!-- 1. Pinned Top Control Bar (Guaranteed zero overlap with center content) -->
     <LinearLayout
         android:id="@+id/topBar"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_alignParentTop="true"
+        android:background="@color/dexter_surface"
         android:gravity="center_vertical"
-        android:orientation="horizontal">
+        android:minHeight="56dp"
+        android:orientation="horizontal"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp">
 
         <ImageButton
             android:id="@+id/btnClose"
             android:layout_width="48dp"
             android:layout_height="48dp"
             android:background="?attr/selectableItemBackgroundBorderless"
-            android:contentDescription="Close voice dialog"
+            android:contentDescription="Close voice assistant"
             app:srcCompat="@drawable/ic_close"
-            app:tint="@color/dexter_on_background" />
-
-        <View
-            android:layout_width="0dp"
-            android:layout_height="1dp"
-            android:layout_weight="1" />
-
-        <Button
-            android:id="@+id/btnFlagBug"
-            style="@style/DexterButton.Outlined"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="6dp"
-            android:paddingLeft="10dp"
-            android:paddingRight="10dp"
-            android:text="🐞 Flag"
-            android:textColor="@color/dexter_warning"
-            android:textSize="11sp" />
-
-        <Button
-            android:id="@+id/btnDiagnostics"
-            style="@style/DexterButton.Outlined"
-            android:layout_width="wrap_content"
-            android:layout_height="36dp"
-            android:layout_marginEnd="8dp"
-            android:paddingLeft="10dp"
-            android:paddingRight="10dp"
-            android:text="🔍 Diagnostics"
-            android:textColor="@color/dexter_primary"
-            android:textSize="11sp" />
+            app:tint="@color/dexter_on_surface" />
 
         <TextView
             android:id="@+id/audioIndicator"
-            android:layout_width="wrap_content"
+            android:layout_width="0dp"
             android:layout_height="wrap_content"
+            android:layout_marginStart="6dp"
+            android:layout_marginEnd="6dp"
+            android:layout_weight="1"
+            android:ellipsize="end"
             android:fontFamily="monospace"
-            android:text="● REC"
-            android:textColor="@color/status_live"
-            android:textSize="12sp" />
-    </LinearLayout>
-
-    <!-- Center Content: Voice Orb & Transcript -->
-    <LinearLayout
-        android:id="@+id/centerContainer"
-        android:layout_width="match_parent"
-        android:layout_height="wrap_content"
-        android:layout_centerInParent="true"
-        android:gravity="center"
-        android:orientation="vertical">
-
-        <!-- Voice Orb (220dp) -->
-        <com.aistudio.dexter.ui.view.VoiceOrbView
-            android:id="@+id/dialogVoiceOrb"
-            android:layout_width="220dp"
-            android:layout_height="220dp" />
-
-        <!-- Dynamic State Label -->
-        <TextView
-            android:id="@+id/stateLabel"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="20dp"
-            android:text="Listening..."
+            android:maxLines="1"
+            android:text="● READY"
             android:textColor="@color/dexter_primary_glow"
-            android:textSize="18sp"
+            android:textSize="11sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
+        <View
+            android:layout_width="0dp"
+            android:layout_height="0dp"
+            android:layout_weight="0.01" />
+
+        <Button
+            android:id="@+id/btnFlagBug"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
+            android:layout_width="wrap_content"
+            android:layout_height="44dp"
+            android:layout_marginEnd="6dp"
+            android:background="@drawable/bg_chip"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:text="🐞 Flag"
+            android:textAllCaps="false"
+            android:textColor="@color/dexter_error"
+            android:textSize="12sp"
             android:textStyle="bold" />
 
-        <!-- Model Execution Telemetry Badge -->
-        <TextView
-            android:id="@+id/telemetryBadge"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_marginTop="6dp"
-            android:background="@drawable/bg_telemetry_badge"
-            android:fontFamily="monospace"
-            android:paddingLeft="10dp"
-            android:paddingRight="10dp"
-            android:paddingTop="3dp"
-            android:paddingBottom="3dp"
-            android:text="[ONNX Neural · 38ms]"
-            android:textColor="@color/dexter_primary"
-            android:textSize="11sp"
-            android:visibility="gone" />
-
-        <!-- Live Partial / Final Transcript -->
-        <TextView
-            android:id="@+id/transcriptText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="24dp"
-            android:layout_marginRight="24dp"
-            android:layout_marginTop="16dp"
-            android:gravity="center"
-            android:minHeight="48dp"
-            android:text="Say something like &quot;Spent 450 on fuel&quot; or &quot;Remind me to call mom at 5 PM&quot;"
-            android:textColor="@color/dexter_on_background"
-            android:textSize="18sp"
-            android:textStyle="italic" />
-
-        <!-- Spoken / Written Response -->
-        <TextView
-            android:id="@+id/responseText"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="24dp"
-            android:layout_marginRight="24dp"
-            android:layout_marginTop="12dp"
-            android:gravity="center"
-            android:textColor="@color/dexter_success"
-            android:textSize="15sp"
-            android:visibility="gone" />
-
-        <!-- Direct Fast Fallback to Android System Speech Dialog -->
         <Button
-            android:id="@+id/btnQuickSystemVoice"
-            style="@style/DexterButton.Outlined"
+            android:id="@+id/btnDiagnostics"
+            style="@style/Widget.MaterialComponents.Button.TextButton"
             android:layout_width="wrap_content"
-            android:layout_height="42dp"
-            android:layout_marginTop="12dp"
-            android:paddingStart="20dp"
-            android:paddingEnd="20dp"
-            android:text="🎙️ Use System Speech Dialog"
-            android:textSize="13sp"
+            android:layout_height="44dp"
+            android:background="@drawable/bg_chip"
+            android:minWidth="0dp"
+            android:paddingHorizontal="12dp"
+            android:text="⚙ Diag"
+            android:textAllCaps="false"
             android:textColor="@color/dexter_primary_glow"
-            android:visibility="gone" />
+            android:textSize="12sp"
+            android:textStyle="bold" />
+    </LinearLayout>
 
-        <!-- Inline Confirmation Prompt Card -->
+    <!-- Crisp 1dp Top Divider -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/dexter_card_stroke" />
+
+    <!-- 2. Scrollable Message & Orb Viewport (Covers full range, never clips or overlaps toolbars) -->
+    <ScrollView
+        android:id="@+id/voiceContentScrollView"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_weight="1"
+        android:clipToPadding="false"
+        android:fillViewport="true"
+        android:overScrollMode="ifContentScrolls"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="14dp"
+        android:scrollbars="vertical">
+
         <LinearLayout
-            android:id="@+id/confirmationCard"
+            android:id="@+id/centerContainer"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginLeft="16dp"
-            android:layout_marginRight="16dp"
-            android:layout_marginTop="24dp"
-            android:background="@drawable/bg_card"
+            android:gravity="center_horizontal"
             android:orientation="vertical"
-            android:padding="16dp"
-            android:visibility="gone">
+            android:paddingBottom="12dp">
+
+            <com.aistudio.dexter.ui.view.VoiceOrbView
+                android:id="@+id/dialogVoiceOrb"
+                android:layout_width="148dp"
+                android:layout_height="148dp"
+                android:layout_marginTop="4dp"
+                android:layout_marginBottom="10dp" />
 
             <TextView
-                android:id="@+id/confirmationPromptText"
-                android:layout_width="match_parent"
+                android:id="@+id/stateLabel"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:gravity="center"
-                android:text="Are you sure you want to perform this action?"
+                android:text="Tap orb to speak"
                 android:textColor="@color/dexter_on_background"
-                android:textSize="16sp"
-                android:textStyle="bold" />
-
-            <LinearLayout
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnCancelConfirm"
-                    style="@style/DexterButton.Cancel"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_weight="1"
-                    android:text="Cancel" />
-
-                <Button
-                    android:id="@+id/btnAcceptConfirm"
-                    style="@style/DexterButton.Primary"
-                    android:layout_width="0dp"
-                    android:layout_height="48dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:text="Confirm" />
-            </LinearLayout>
-        </LinearLayout>
-
-        <!-- Live Signal Diagnostics Card -->
-        <LinearLayout
-            android:id="@+id/diagnosticsCard"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:layout_marginLeft="12dp"
-            android:layout_marginRight="12dp"
-            android:layout_marginTop="16dp"
-            android:background="@drawable/bg_card"
-            android:orientation="vertical"
-            android:padding="16dp"
-            android:visibility="gone">
-
-            <TextView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:text="🔍 SpeechRecognizer Diagnostics"
-                android:textColor="@color/dexter_primary_glow"
-                android:textSize="14sp"
+                android:textSize="15sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/diagnosticsReportText"
-                android:layout_width="match_parent"
+                android:id="@+id/telemetryBadge"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="8dp"
+                android:background="@drawable/bg_telemetry_badge"
                 android:fontFamily="monospace"
-                android:lineSpacingExtra="3dp"
-                android:text="Inspecting audio signal..."
-                android:textColor="@color/dexter_on_background"
-                android:textSize="11sp" />
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="5dp"
+                android:text="[ONNX Neural] · 0ms"
+                android:textColor="@color/status_live"
+                android:textSize="11sp"
+                android:visibility="gone" />
 
+            <!-- Spoken / Typed User Transcript Box -->
             <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_surface_rounded"
+                android:orientation="vertical"
+                android:padding="14dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.08"
+                    android:text="YOU"
+                    android:textColor="@color/dexter_on_surface_variant"
+                    android:textSize="10sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/transcriptText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:lineSpacingExtra="4dp"
+                    android:text="Tap orb or pick a quick command below"
+                    android:textColor="@color/dexter_on_surface"
+                    android:textIsSelectable="true"
+                    android:textSize="15sp" />
+            </LinearLayout>
+
+            <!-- Dexter Streaming & Final Response Card (Full scroll range + crisp readability) -->
+            <TextView
+                android:id="@+id/responseText"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
                 android:layout_marginTop="12dp"
-                android:orientation="horizontal">
-
-                <Button
-                    android:id="@+id/btnProbeHardware"
-                    style="@style/DexterButton.Primary"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_weight="1"
-                    android:text="Test Direct Mic"
-                    android:textSize="11sp" />
-
-                <Button
-                    android:id="@+id/btnSystemVoice"
-                    style="@style/DexterButton.Outlined"
-                    android:layout_width="0dp"
-                    android:layout_height="44dp"
-                    android:layout_marginStart="8dp"
-                    android:layout_weight="1"
-                    android:text="System Speech"
-                    android:textSize="11sp" />
-            </LinearLayout>
+                android:background="@drawable/bg_card"
+                android:lineSpacingExtra="5dp"
+                android:padding="16dp"
+                android:textColor="@color/dexter_on_background"
+                android:textIsSelectable="true"
+                android:textSize="15sp"
+                android:visibility="gone" />
 
             <Button
-                android:id="@+id/btnCloseDiagnostics"
-                style="@style/DexterButton.Cancel"
+                android:id="@+id/btnQuickSystemVoice"
+                style="@style/DexterButton.Outlined"
+                android:layout_width="wrap_content"
+                android:layout_height="44dp"
+                android:layout_marginTop="12dp"
+                android:paddingHorizontal="18dp"
+                android:text="🎙 Use Android System Mic"
+                android:textAllCaps="false"
+                android:textSize="13sp"
+                android:visibility="gone" />
+
+            <!-- Confirmation Card for Destructive / Mutation Actions -->
+            <LinearLayout
+                android:id="@+id/confirmationCard"
                 android:layout_width="match_parent"
-                android:layout_height="36dp"
-                android:layout_marginTop="8dp"
-                android:text="Hide Diagnostics"
-                android:textSize="11sp" />
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="16dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.08"
+                    android:text="CONFIRM ACTION"
+                    android:textColor="@color/dexter_warning"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/confirmationPromptText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:lineSpacingExtra="4dp"
+                    android:text="Proceed with this change?"
+                    android:textColor="@color/dexter_on_background"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="14dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnCancelConfirm"
+                        style="@style/DexterButton.Outlined"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginEnd="8dp"
+                        android:layout_weight="1"
+                        android:text="Cancel"
+                        android:textAllCaps="false" />
+
+                    <Button
+                        android:id="@+id/btnAcceptConfirm"
+                        style="@style/DexterButton.Primary"
+                        android:layout_width="0dp"
+                        android:layout_height="48dp"
+                        android:layout_marginStart="8dp"
+                        android:layout_weight="1"
+                        android:text="Confirm"
+                        android:textAllCaps="false" />
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- Collapsible Speech & Agent Pipeline Diagnostics Card -->
+            <LinearLayout
+                android:id="@+id/diagnosticsCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="14dp"
+                android:background="@drawable/bg_card"
+                android:orientation="vertical"
+                android:padding="16dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:letterSpacing="0.08"
+                    android:text="VOICE &amp; AGENT DIAGNOSTICS"
+                    android:textColor="@color/dexter_primary_glow"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/diagnosticsReportText"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:fontFamily="monospace"
+                    android:lineSpacingExtra="3dp"
+                    android:text="Gathering speech subsystem telemetry..."
+                    android:textColor="@color/dexter_on_surface"
+                    android:textIsSelectable="true"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="12dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnProbeHardware"
+                        style="@style/DexterButton.Outlined"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_marginEnd="6dp"
+                        android:layout_weight="1"
+                        android:text="🎙 Test Mic"
+                        android:textAllCaps="false"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/btnSystemVoice"
+                        style="@style/DexterButton.Outlined"
+                        android:layout_width="0dp"
+                        android:layout_height="44dp"
+                        android:layout_marginStart="6dp"
+                        android:layout_weight="1"
+                        android:text="🌐 System Mic"
+                        android:textAllCaps="false"
+                        android:textSize="12sp" />
+                </LinearLayout>
+
+                <Button
+                    android:id="@+id/btnCloseDiagnostics"
+                    style="@style/DexterButton.Cancel"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginTop="8dp"
+                    android:text="Hide Diagnostics"
+                    android:textAllCaps="false" />
+            </LinearLayout>
         </LinearLayout>
+    </ScrollView>
 
-    </LinearLayout>
+    <!-- Crisp 1dp Bottom Divider -->
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1dp"
+        android:background="@color/dexter_card_stroke" />
 
-    <!-- Bottom Container: Fallback Manual Text Input & Cancel -->
+    <!-- 3. Pinned Bottom Quick Chips + Text Input + Cancel -->
     <LinearLayout
         android:id="@+id/bottomContainer"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:layout_alignParentBottom="true"
-        android:orientation="vertical">
+        android:background="@color/dexter_surface"
+        android:orientation="vertical"
+        android:paddingHorizontal="16dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="14dp">
 
-        <!-- Quick Voice Simulation / Suggestion Chips -->
         <TextView
             android:id="@+id/chipsLabel"
-            android:layout_width="match_parent"
+            android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="8dp"
-            android:text="Tap to speak or tap a command to test instantly:"
+            android:layout_marginBottom="6dp"
+            android:letterSpacing="0.08"
+            android:text="QUICK VOICE / TEXT COMMANDS"
             android:textColor="@color/dexter_on_surface_variant"
-            android:textSize="12sp" />
+            android:textSize="10sp"
+            android:textStyle="bold" />
 
         <HorizontalScrollView
             android:id="@+id/chipsScrollView"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_marginBottom="12dp"
+            android:layout_marginBottom="10dp"
             android:scrollbars="none">
 
             <LinearLayout
@@ -296,94 +365,116 @@
                 android:layout_height="wrap_content"
                 android:orientation="horizontal">
 
-                <Button
+                <TextView
                     android:id="@+id/chipTraveling"
-                    style="@style/DexterButton.Outlined"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
-                    android:paddingLeft="12dp"
-                    android:paddingRight="12dp"
-                    android:text="🚗 spent 45 in traveling"
-                    android:textColor="@color/dexter_primary"
+                    android:background="@drawable/bg_chip"
+                    android:minHeight="36dp"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:text="💸 Spent 45 travel"
+                    android:textColor="@color/dexter_on_surface"
                     android:textSize="12sp" />
 
-                <Button
+                <TextView
                     android:id="@+id/chipDailyBriefing"
-                    style="@style/DexterButton.Outlined"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
-                    android:paddingLeft="12dp"
-                    android:paddingRight="12dp"
-                    android:text="⚡ Daily Briefing"
+                    android:background="@drawable/bg_chip"
+                    android:minHeight="36dp"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:text="☀️ Daily briefing"
+                    android:textColor="@color/dexter_on_surface"
                     android:textSize="12sp" />
 
-                <Button
+                <TextView
                     android:id="@+id/chipExpense"
-                    style="@style/DexterButton.Outlined"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
-                    android:paddingLeft="12dp"
-                    android:paddingRight="12dp"
-                    android:text="💳 Spent 350 on lunch"
+                    android:background="@drawable/bg_chip"
+                    android:minHeight="36dp"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:text="🍱 Spent 350 lunch"
+                    android:textColor="@color/dexter_on_surface"
                     android:textSize="12sp" />
 
-                <Button
+                <TextView
                     android:id="@+id/chipTask"
-                    style="@style/DexterButton.Outlined"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
-                    android:paddingLeft="12dp"
-                    android:paddingRight="12dp"
-                    android:text="📋 Create task Review architecture"
+                    android:background="@drawable/bg_chip"
+                    android:minHeight="36dp"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:text="✓ Review task"
+                    android:textColor="@color/dexter_on_surface"
                     android:textSize="12sp" />
 
-                <Button
+                <TextView
                     android:id="@+id/chipReminder"
-                    style="@style/DexterButton.Outlined"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
-                    android:paddingLeft="12dp"
-                    android:paddingRight="12dp"
-                    android:text="⏰ Remind me at 5 PM to call team"
+                    android:background="@drawable/bg_chip"
+                    android:minHeight="36dp"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:text="⏰ Remind 5 PM"
+                    android:textColor="@color/dexter_on_surface"
                     android:textSize="12sp" />
 
-                <Button
+                <TextView
                     android:id="@+id/chipDiary"
-                    style="@style/DexterButton.Outlined"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
-                    android:paddingLeft="12dp"
-                    android:paddingRight="12dp"
-                    android:text="📖 Note: Deep work day"
+                    android:background="@drawable/bg_chip"
+                    android:minHeight="36dp"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:text="📓 Log note"
+                    android:textColor="@color/dexter_on_surface"
                     android:textSize="12sp" />
 
-                <Button
+                <TextView
                     android:id="@+id/chipSummary"
-                    style="@style/DexterButton.Outlined"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginEnd="8dp"
-                    android:paddingLeft="12dp"
-                    android:paddingRight="12dp"
-                    android:text="💰 Summarize expenses"
+                    android:background="@drawable/bg_chip"
+                    android:minHeight="36dp"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
+                    android:text="📊 Expense summary"
+                    android:textColor="@color/dexter_on_surface"
                     android:textSize="12sp" />
 
-                <Button
+                <TextView
                     android:id="@+id/chipShowTasks"
-                    style="@style/DexterButton.Outlined"
                     android:layout_width="wrap_content"
-                    android:layout_height="36dp"
-                    android:paddingLeft="12dp"
-                    android:paddingRight="12dp"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_chip"
+                    android:minHeight="36dp"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="12dp"
+                    android:paddingVertical="6dp"
                     android:text="📋 Pending tasks"
+                    android:textColor="@color/dexter_on_surface"
                     android:textSize="12sp" />
-
             </LinearLayout>
         </HorizontalScrollView>
 
@@ -392,21 +483,21 @@
             android:layout_height="wrap_content"
             android:background="@drawable/bg_surface_rounded"
             android:gravity="center_vertical"
+            android:minHeight="52dp"
             android:orientation="horizontal"
-            android:paddingLeft="12dp"
-            android:paddingRight="12dp"
-            android:paddingTop="4dp"
-            android:paddingBottom="4dp">
+            android:paddingStart="14dp"
+            android:paddingEnd="6dp">
 
             <EditText
                 android:id="@+id/inputFallbackText"
                 android:layout_width="0dp"
-                android:layout_height="48dp"
+                android:layout_height="wrap_content"
                 android:layout_weight="1"
                 android:background="@null"
-                android:hint="Or type instruction here..."
+                android:hint="Or type a command here..."
                 android:imeOptions="actionSend"
                 android:inputType="text"
+                android:minHeight="48dp"
                 android:textColor="@color/dexter_on_background"
                 android:textColorHint="@color/dexter_on_surface_variant"
                 android:textSize="14sp" />
@@ -425,9 +516,10 @@
             android:id="@+id/btnCancelModal"
             style="@style/DexterButton.Outlined"
             android:layout_width="match_parent"
-            android:layout_height="48dp"
-            android:layout_marginTop="12dp"
-            android:text="Cancel Voice Input" />
+            android:layout_height="46dp"
+            android:layout_marginTop="10dp"
+            android:text="Cancel Voice Input"
+            android:textAllCaps="false" />
     </LinearLayout>
 
-</RelativeLayout>
+</LinearLayout>

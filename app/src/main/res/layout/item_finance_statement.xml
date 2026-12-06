@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
     android:layout_marginBottom="8dp"
@@ -63,7 +64,8 @@
                 android:id="@+id/tvTxDate"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="Oct 13, 10:30 AM"
+                android:text=""
+                tools:text="Recent"
                 android:textColor="@color/dexter_on_surface_variant"
                 android:textSize="11sp" />
 

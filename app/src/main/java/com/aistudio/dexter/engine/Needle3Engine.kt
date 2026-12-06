@@ -137,8 +137,8 @@ class Needle3Engine private constructor(private val context: Context?) {
 
     /**
      * Extracts structured tool arguments across ALL 16 distinct database segments.
-     * Zero-dummy discipline: if a required slot cannot be extracted from user speech,
-     * returns missingFields instead of inventing fake amounts, times, or placeholders.
+     * Strict slot discipline: if a required slot cannot be extracted from user speech,
+     * returns missingFields instead of inventing fake amounts or times.
      */
     fun extractStructuredSlots(transcript: String, targetSegment: Int): StructuredToolResult {
         val clean = DexterIntentRouter.normalizeSpokenText(transcript)
@@ -417,7 +417,7 @@ class Needle3Engine private constructor(private val context: Context?) {
             return@withContext null
         }
 
-        if (pm.isDaemonActive() && pm.checkHealth()) {
+        if (pm.awaitWarmDaemon()) {
             val env = hc.queryLiveDaemon(userText, requestId)
             if (env != null) {
                 lastToolCallDiagnostic = if (env.action != null) {
@@ -427,9 +427,6 @@ class Needle3Engine private constructor(private val context: Context?) {
                 }
                 return@withContext env
             }
-        } else if (pm.lastLaunchError == null) {
-            // Kick off warm localhost daemon so consecutive commands hit ~1.5s HTTP /complete instead of cold CLI
-            pm.startDaemon()
         }
 
         val oneShot = pm.runOneShotPrompt(userText, maxTokens = 96)

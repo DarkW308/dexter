@@ -104,10 +104,10 @@ class ModelManagerDialog(
             setBackgroundColor(0xFF1E2638.toInt())
         }
 
-        val brainLabel = if (activeBrainId == ModelDownloadManager.MODEL_QWEN25_05B) {
-            "Qwen 2.5 0.5B (Smart Jarvis)"
-        } else {
-            "Gemma 3 270M (Lite / Fast)"
+        val brainLabel = when (activeBrainId) {
+            ModelDownloadManager.MODEL_QWEN25_15B -> "Qwen 2.5 1.5B (Pro Tier)"
+            ModelDownloadManager.MODEL_QWEN25_05B -> "Qwen 2.5 0.5B (Balanced)"
+            else -> "Gemma 3 270M (Lite / Fast)"
         }
 
         val title = TextView(context).apply {
@@ -138,12 +138,12 @@ class ModelManagerDialog(
     }
 
     private fun createModelRow(model: ModelInfo): View {
+        val density = context.resources.displayMetrics.density
+        val pad = (14 * density).toInt()
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.VERTICAL
-            val pad = (10 * context.resources.displayMetrics.density).toInt()
             setPadding(pad, pad, pad, pad)
-            val margin = (4 * context.resources.displayMetrics.density).toInt()
-            setBackgroundColor(0xFF232D42.toInt())
+            setBackgroundColor(0xFF141923.toInt())
         }
         val rowParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.MATCH_PARENT,
@@ -165,15 +165,23 @@ class ModelManagerDialog(
         topRow.addView(nameText, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
 
         val sizeBadge = TextView(context).apply {
-            text = if (model.isInstalled) {
-                val mb = model.installedSizeBytes / (1024.0 * 1024.0)
-                String.format(java.util.Locale.US, "✓ Downloaded (%.1f MB)", mb)
-            } else {
-                "~${model.estimatedSizeMb.toInt()} MB"
+            text = when {
+                model.isInstalled -> {
+                    val mb = model.installedSizeBytes / (1024.0 * 1024.0)
+                    String.format(java.util.Locale.US, "✓ Downloaded (%.1f MB)", mb)
+                }
+                model.requiresHighRam && !model.isHardwareSupported -> "⚠ Requires 6GB+ RAM"
+                else -> "~${model.estimatedSizeMb.toInt()} MB"
             }
             textSize = 11f
             typeface = android.graphics.Typeface.DEFAULT_BOLD
-            setTextColor(if (model.isInstalled) 0xFF69F0AE.toInt() else 0xFF90A4AE.toInt())
+            setTextColor(
+                when {
+                    model.isInstalled -> 0xFF27AE60.toInt()
+                    model.requiresHighRam && !model.isHardwareSupported -> 0xFFF2994A.toInt()
+                    else -> 0xFF9BA6BC.toInt()
+                }
+            )
         }
         topRow.addView(sizeBadge)
         row.addView(topRow)
@@ -194,13 +202,16 @@ class ModelManagerDialog(
         }
         row.addView(roleText)
 
+        val actionScroll = HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+        }
         val actionLayout = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
         }
+        actionScroll.addView(actionLayout)
         val anyDownloading = downloadManager.isDownloadInProgress()
 
-        val isConversationalBrain = model.id == ModelDownloadManager.MODEL_GEMMA3_270M ||
-            model.id == ModelDownloadManager.MODEL_QWEN25_05B
+        val isConversationalBrain = downloadManager.isConversationalBrainId(model.id)
         val isSelectedBrain = isConversationalBrain &&
             downloadManager.getActiveConversationalModelId() == model.id
 
@@ -253,9 +264,13 @@ class ModelManagerDialog(
             actionLayout.addView(deleteBtn, delParams)
         } else {
             val downloadBtn = Button(context).apply {
-                text = if (downloadManager.isDownloadInProgress(model.id)) "⏳ Downloading..." else "⬇ Download"
+                text = when {
+                    model.requiresHighRam && !model.isHardwareSupported -> "🔒 Requires 6GB+ RAM"
+                    downloadManager.isDownloadInProgress(model.id) -> "⏳ Downloading..."
+                    else -> "⬇ Download"
+                }
                 textSize = 12f
-                isEnabled = !anyDownloading
+                isEnabled = !anyDownloading && model.isHardwareSupported
                 setOnClickListener {
                     startDownloadFlow(model.id, model.name, model.downloadUrl)
                 }
@@ -263,7 +278,7 @@ class ModelManagerDialog(
             actionLayout.addView(downloadBtn)
         }
 
-        row.addView(actionLayout)
+        row.addView(actionScroll)
         row.layoutParams = rowParams
         return row
     }
@@ -295,7 +310,7 @@ class ModelManagerDialog(
             text = """
                 • ONNX Runtime: Models like 'techtheist/laya-onnx' run via Microsoft ONNX Runtime Android with INT8 quantization, using zero-copy mmap.
                 • Background Daemon: Models like 'Cactus-Compute/needle3' run as an isolated background worker during idle time, freeing RAM immediately after synthesis.
-                • Model Compatibility: For Helio P60 (6GB RAM), choose models ≤ 150 MB in ONNX format or ARM64 native binaries.
+                • Model Compatibility: Choose models sized appropriately for your device RAM in ONNX format or ARM64 native binaries.
                 • Zero Data Leakage: Once downloaded, models run 100% locally with no telemetry or internet calls.
             """.trimIndent()
             textSize = 11f

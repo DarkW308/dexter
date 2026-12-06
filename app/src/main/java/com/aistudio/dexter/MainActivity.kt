@@ -746,19 +746,22 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showServiceStatusSheet() {
-        val dbFile = getDatabasePath("dexter.db")
-        val dbSizeKb = if (dbFile.exists()) dbFile.length() / 1024 else 0
+        val diag = repository.getDiagnostics()
+        val isStd = com.aistudio.dexter.engine.DeviceHardwareProfile.isStandardPlusDevice(this)
+        val ctxSize = com.aistudio.dexter.engine.DeviceHardwareProfile.getOptimalContextSize(this)
+        val batteryText = if (diag.batteryPercent >= 0) "${diag.batteryPercent}%${if (diag.isCharging) " (Charging)" else ""}" else "Unknown"
 
         val message = """
             Dexter Engine Status:
-            • Voice Engine: Alexa Mode (Low-Power VAD)
-            • Localhost Daemon: Needle 3 on :8081
+            • Device: ${diag.deviceName}
+            • OS / ABI: ${diag.osAndAbi}
+            • SoC / Hardware: ${diag.socOrHardware}
+            • Hardware Tier: ${if (isStd) "Standard+" else "Lite"} (${ctxSize} ctx · ${diag.ramBudgetMb} MB cap)
+            • Memory: App ${diag.ramUsedMb} MB · Free ${diag.availRamMb}/${diag.totalRamMb} MB
+            • Storage: ${diag.availStorageMb}/${diag.totalStorageMb} MB free · Battery: $batteryText
             • Fast-Path Router: Active (≤ 5ms)
-            • Database: SQLite WAL mode (${dbSizeKb} KB)
-            • Background Service: Foreground Persistent
-            
-            Battery Philosophy:
-            Dexter consumes ≤ 3% per hour in standby Alexa mode.
+            • AI Engines: ${diag.modelStatus}
+            • Database: SQLite ${if (diag.walMode) "WAL" else "Journal"} (${diag.dbSizeKb} KB · ${diag.totalRecords} records)
         """.trimIndent()
 
         AlertDialog.Builder(this)

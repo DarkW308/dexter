@@ -3,12 +3,15 @@ package com.aistudio.dexter.ui.components
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.*
@@ -56,17 +59,24 @@ fun VoiceInteractionModal(
             dismissOnClickOutside = false
         )
     ) {
-        Box(
+        val scrollState = rememberScrollState()
+        LaunchedEffect(transcript, lastResponse, pendingConfirmation) {
+            scrollState.animateScrollTo(scrollState.maxValue)
+        }
+
+        Column(
             modifier = Modifier
                 .fillMaxSize()
-                .background(DexterBackground.copy(alpha = 0.96f))
-                .padding(24.dp)
+                .background(DexterBackground.copy(alpha = 0.98f))
+                .systemBarsPadding()
+                .imePadding()
+                .padding(horizontal = 20.dp, vertical = 12.dp)
         ) {
-            // Top Bar with Close
+            // Top Bar with Close (Pinned, never overlapped by center content)
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .align(Alignment.TopCenter),
+                    .padding(bottom = 10.dp),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
@@ -110,7 +120,9 @@ fun VoiceInteractionModal(
 
                 IconButton(
                     onClick = onDismiss,
-                    modifier = Modifier.testTag("close_voice_modal_button")
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("close_voice_modal_button")
                 ) {
                     Icon(
                         imageVector = Icons.Default.Close,
@@ -120,44 +132,89 @@ fun VoiceInteractionModal(
                 }
             }
 
-            // Center: Large Voice Orb & Transcription
+            HorizontalDivider(color = AppleHairline, thickness = 1.dp)
+
+            // Center: Scrollable Voice Orb, Transcript, Response & Confirmation
             Column(
                 modifier = Modifier
+                    .weight(1f)
                     .fillMaxWidth()
-                    .align(Alignment.Center),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
+                    .verticalScroll(scrollState)
+                    .padding(vertical = 16.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 VoiceOrb(
                     state = orbState,
                     audioIntensity = audioIntensity,
-                    size = 230.dp,
+                    size = 156.dp,
                     onTap = {
                         // toggle or restart listening
                     }
                 )
 
-                Spacer(modifier = Modifier.height(32.dp))
+                Spacer(modifier = Modifier.height(16.dp))
 
-                // Spoken / Transcribed Text
-                val displayText = when {
+                // Spoken / Transcribed Prompt Surface
+                val promptHeadline = when {
                     transcript.isNotBlank() -> "\"$transcript\""
-                    lastResponse.isNotBlank() -> lastResponse
                     orbState == OrbVisualState.LISTENING -> "Say \"Hey Dexter\" or speak your request..."
                     else -> "Tap the orb or speak naturally"
                 }
 
-                Text(
-                    text = displayText,
-                    color = DexterOnBackground,
-                    fontSize = 18.sp,
-                    fontStyle = if (transcript.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
-                    fontWeight = FontWeight.Normal,
-                    textAlign = TextAlign.Center,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                )
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    color = DexterSurface,
+                    border = BorderStroke(1.dp, AppleHairline)
+                ) {
+                    Column(modifier = Modifier.padding(14.dp)) {
+                        Text(
+                            text = if (transcript.isNotBlank()) "YOU" else "STATUS",
+                            color = DexterOnSurfaceVariant,
+                            fontSize = 10.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.8.sp
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = promptHeadline,
+                            color = DexterOnBackground,
+                            fontSize = 16.sp,
+                            lineHeight = 22.sp,
+                            fontStyle = if (transcript.isNotBlank()) FontStyle.Italic else FontStyle.Normal,
+                            fontWeight = FontWeight.Normal
+                        )
+                    }
+                }
+
+                // Full Scrollable Dexter Response Card (shown cleanly alongside transcript)
+                if (lastResponse.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(12.dp))
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(16.dp),
+                        color = DexterSurfaceVariant,
+                        border = BorderStroke(1.dp, DexterPrimary.copy(alpha = 0.35f))
+                    ) {
+                        Column(modifier = Modifier.padding(14.dp)) {
+                            Text(
+                                text = "DEXTER",
+                                color = DexterPrimaryGlow,
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                letterSpacing = 0.8.sp
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = lastResponse,
+                                color = DexterOnBackground,
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp,
+                                textAlign = TextAlign.Start
+                            )
+                        }
+                    }
+                }
 
                 // Confirmation Card if an action requires explicit approval
                 AnimatedVisibility(
@@ -228,14 +285,15 @@ fun VoiceInteractionModal(
                 }
             }
 
-            // Bottom Fallback Text Input (Zero-Barrier Natural Language)
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // Bottom Fallback Text Input (Zero-Barrier Natural Language, Pinned safely)
             Surface(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.BottomCenter)
-                    .imePadding(),
+                    .fillMaxWidth(),
                 shape = RoundedCornerShape(24.dp),
-                color = DexterSurface
+                color = DexterSurface,
+                border = BorderStroke(1.dp, AppleHairline)
             ) {
                 Row(
                     modifier = Modifier

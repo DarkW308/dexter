@@ -33,6 +33,7 @@ class NeedleProcessManager(private val context: Context) {
 
     private var process: Process? = null
     private val isRunning = AtomicBoolean(false)
+    private val isStarting = AtomicBoolean(false)
     private var monitorJob: Job? = null
     private val scope = CoroutineScope(Dispatchers.IO + SupervisorJob())
 
@@ -60,10 +61,11 @@ class NeedleProcessManager(private val context: Context) {
      * Unpacks and launches the Needle 3 ARM64 daemon (`--model needle3.cact --tools tools.json --serve --port 8081`).
      */
     fun startDaemon() {
-        if (isRunning.get() && isDaemonActive()) return
+        if ((isRunning.get() && isDaemonActive()) || !isStarting.compareAndSet(false, true)) return
 
         val isArm64 = android.os.Build.SUPPORTED_ABIS.any { it.contains("arm64") || it.contains("aarch64") }
         if (!isArm64) {
+            isStarting.set(false)
             lastLaunchError = "Device architecture is not ARM64."
             Log.i(TAG, "Device architecture is not ARM64. In-process slot extractor active.")
             return
@@ -89,6 +91,8 @@ class NeedleProcessManager(private val context: Context) {
             } catch (t: Throwable) {
                 lastLaunchError = "${t::class.java.simpleName}: ${t.message}"
                 Log.e(TAG, "Error starting Needle daemon", t)
+            } finally {
+                isStarting.set(false)
             }
         }
     }
@@ -266,13 +270,18 @@ class NeedleProcessManager(private val context: Context) {
     private fun startHealthMonitor() {
         monitorJob?.cancel()
         monitorJob = scope.launch {
-            // Allow needle3 --serve time to load weights (~33 MB) and bind 127.0.0.1:8081 before first probe
-            delay(2500L)
+            // Allow needle3 --serve time to mmap weights (~33 MB) and bind 127.0.0.1:8081
+            val warmGraceDeadline = System.currentTimeMillis() + 6500L
+            delay(1500L)
             var backoffMs = 2000L
             var restartAttempts = 0
             while (isActive) {
                 delay(backoffMs)
                 val healthy = checkHealth()
+                if (!healthy && System.currentTimeMillis() < warmGraceDeadline && isDaemonActive()) {
+                    backoffMs = 1000L
+                    continue
+                }
                 if (!healthy && isRunning.get()) {
                     if (restartAttempts >= 2) {
                         val exitMsg = try {
@@ -295,6 +304,20 @@ class NeedleProcessManager(private val context: Context) {
                 }
             }
         }
+    }
+
+    suspend fun awaitWarmDaemon(maxWaitMs: Long = 3500L): Boolean = withContext(Dispatchers.IO) {
+        if (!hasValidCactModel()) return@withContext false
+        if (!isDaemonActive() && !isStarting.get() && lastLaunchError == null) {
+            startDaemon()
+        }
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            if (isDaemonActive() && checkHealth()) return@withContext true
+            if (!isStarting.get() && !isDaemonActive()) return@withContext false
+            delay(250L)
+        }
+        isDaemonActive() && checkHealth()
     }
 
     /**

@@ -177,12 +177,12 @@ class DexterBriefingTest {
         val defaultReport = MorningBriefingReport()
 
         assertEquals("🌅 Morning Briefing", defaultReport.title)
-        assertEquals("28°C Sunny & Clear", defaultReport.weatherText)
+        assertEquals("Offline (no weather)", defaultReport.weatherText)
         assertEquals("₹0.00", defaultReport.formattedSpent)
-        assertEquals("7h 20m (Restful, 5★)", defaultReport.sleepSummary)
+        assertEquals("No sleep logged", defaultReport.sleepSummary)
         assertTrue(defaultReport.yesterdayCompletedTasks.isEmpty())
         assertTrue(defaultReport.todayScheduleBlocks.isEmpty())
-        assertEquals(2500, defaultReport.yesterdayWaterMl)
+        assertEquals(0, defaultReport.yesterdayWaterMl)
         assertNotNull(defaultReport.motivationalQuote)
     }
 

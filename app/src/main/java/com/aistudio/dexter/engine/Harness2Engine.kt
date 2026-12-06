@@ -502,12 +502,11 @@ class Harness2Engine(
 
     private fun isConversationalPrompt(lower: String): Boolean {
         return DexterIntentRouter.isConversationalNeedleQuery(lower) ||
-            lower.startsWith("how about") ||
-            lower.startsWith("what do you think") ||
-            lower.startsWith("tell me about") ||
-            lower.startsWith("why ") || lower == "why" ||
-            lower.startsWith("explain") ||
-            lower in setOf("hi", "hello", "hey", "thanks", "thank you", "who are you", "how are you")
+            lower.startsWith("how ") || lower.startsWith("what ") || lower.startsWith("why ") || lower == "why" ||
+            lower.startsWith("which ") || lower.startsWith("who ") || lower.startsWith("tell me") ||
+            lower.startsWith("explain") || lower.startsWith("summarize") || lower.startsWith("advise") ||
+            lower.startsWith("should i") || lower.startsWith("can you") || lower.startsWith("could you") ||
+            lower.startsWith("compare") || lower in setOf("hi", "hello", "hey", "thanks", "thank you")
     }
 
     /**
@@ -523,6 +522,7 @@ class Harness2Engine(
             "NEGATION_SAFETY", "SYNTHESIZE_REPLY", "GENERAL", "CONVERSATIONAL_REASONING"
         )
 
+        val activeRules = try { repository.listRules() } catch (_: Exception) { emptyList() }
         for (action in plan.actions) {
             val normalizedIntent = DexterContractValidator.normalizeIntent(action.intent)
             if (normalizedIntent in passthroughIntents) {
@@ -556,7 +556,8 @@ class Harness2Engine(
                         "parameters" to paramsCopy,
                         "confirmed" to !action.requiresConfirmation,
                         "request_id" to (paramsCopy["request_id"] as? String)
-                    )
+                    ),
+                    activeRules = activeRules
                 )
                 if (contract.intent == "CREATE_TASK") {
                     val title = contract.parameters["title"] as? String ?: ""
@@ -568,6 +569,15 @@ class Harness2Engine(
                     action.copy(
                         intent = contract.intent,
                         parameters = contract.parameters.toMutableMap()
+                    )
+                )
+            } catch (e: ConfirmationRequiredException) {
+                validated.add(
+                    action.copy(
+                        intent = normalizedIntent,
+                        parameters = paramsCopy,
+                        requiresConfirmation = true,
+                        reasoning = e.prompt
                     )
                 )
             } catch (e: ContractException) {

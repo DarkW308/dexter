@@ -29,7 +29,7 @@ data class LayaDecisionResult(
  *
  * Implements non-autoregressive "System 1" decision classification and calibrated
  * slot-filling on ModernBERT architecture using onnxruntime-android INT8 execution.
- * Configured specifically for MediaTek Helio P60 (2 performance A73 threads, zero Dalvik heap bloat).
+ * Scales thread allocation dynamically via DeviceHardwareProfile with zero Dalvik heap bloat.
  */
 class LayaEngine private constructor(private val context: Context?) {
 
@@ -74,7 +74,7 @@ class LayaEngine private constructor(private val context: Context?) {
         get() = isModelLoaded.get()
 
     /**
-     * Initializes the ONNX session with Helio P60 CPU thread-pinning and zero-copy mmap.
+     * Initializes the ONNX session with adaptive CPU thread-pinning and zero-copy mmap.
      */
     @Synchronized
     fun initialize() {
@@ -104,7 +104,7 @@ class LayaEngine private constructor(private val context: Context?) {
                 lastInitError = if (!modelFile.exists()) {
                     "Model missing at ${modelFile.absolutePath}"
                 } else {
-                    "Incomplete or placeholder ONNX file (${modelFile.length()} bytes) at ${modelFile.absolutePath}"
+                    "Incomplete or unverified ONNX file (${modelFile.length()} bytes) at ${modelFile.absolutePath}"
                 }
                 Log.i(TAG, "Laya ONNX model absent, incomplete, or corrupted at ${modelFile.absolutePath}. Active semantic tokenizer fallback ready.")
                 return
@@ -340,7 +340,7 @@ class LayaEngine private constructor(private val context: Context?) {
 
     /**
      * Extracts and validates required database slots specifically for the ONNX-chosen intent.
-     * Prevents mismatched intent/slot execution or fabricated dummy fields.
+     * Prevents mismatched intent/slot execution or fabricated fallback fields.
      */
     private fun extractValidatedSlotsForChoice(
         text: String,
@@ -1182,7 +1182,7 @@ class LayaEngine private constructor(private val context: Context?) {
                 errorMessage = if (!modelFile.exists()) {
                     "Model missing at ${modelFile.absolutePath}"
                 } else {
-                    "Placeholder or incomplete ONNX file (${size} bytes). Download Laya from Settings/Profile."
+                    "Incomplete or unverified ONNX file (${size} bytes). Download Laya from Settings/Profile."
                 },
                 latencyMs = System.currentTimeMillis() - start,
                 sampleOutput = ""

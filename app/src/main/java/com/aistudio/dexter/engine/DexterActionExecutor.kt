@@ -1,11 +1,6 @@
 package com.aistudio.dexter.engine
 
-import android.app.ActivityManager
 import android.content.Context
-import android.content.Intent
-import android.content.IntentFilter
-import android.os.BatteryManager
-import android.os.Debug
 import com.aistudio.dexter.data.model.ActionResult
 import com.aistudio.dexter.data.model.Priority
 import com.aistudio.dexter.data.repository.*
@@ -50,9 +45,17 @@ class DexterActionExecutor(
             (action.parameters["is_bulk"] == true ||
                 (action.parameters["target_query"] as? String).equals("ALL", ignoreCase = true))
 
-        // Enforce Confirmation for destructive operations unless explicitly confirmed
-        if ((DexterContractValidator.isDestructive(intent) || isBulkMatrixDelete) && !action.confirmed) {
-            val prompt = when (intent) {
+        val ruleConfirmation = try {
+            val rules = try { repository.listRules() } catch (_: Throwable) { emptyList() }
+            DexterContractValidator.enforceSystemRules(action, rules)
+            null
+        } catch (e: ConfirmationRequiredException) {
+            e.prompt
+        }
+
+        // Enforce Confirmation for destructive operations or Strict Segment 15 rules unless explicitly confirmed
+        if ((DexterContractValidator.isDestructive(intent) || isBulkMatrixDelete || ruleConfirmation != null) && !action.confirmed) {
+            val prompt = ruleConfirmation ?: when (intent) {
                 "COMPLETE_TASK" -> {
                     val id = action.parameters["task_id"] as? Long ?: 0L
                     val task = taskRepo.getTaskById(id)
@@ -1087,11 +1090,12 @@ class DexterActionExecutor(
                 val content = action.parameters["content"] as? String ?: ""
                 val title = action.parameters["title"] as? String ?: "Memory"
                 val cat = action.parameters["category"] as? String ?: "Personal Profile"
-                val id = repository.createDocument(title = title, content = content, category = cat, requestId = reqId)
+                val isCore = (action.parameters["is_core_memory"] as? Boolean) ?: false
+                val id = repository.createDocument(title = title, content = content, category = cat, isCoreMemory = isCore, requestId = reqId)
                 ActionResult(
                     success = true,
                     intent = "SAVE_KNOWLEDGE",
-                    message = "Saved note to Knowledge Vault: '$title'.",
+                    message = if (isCore) "Remembered in Core Memory: '$title'." else "Saved note to Knowledge Vault: '$title'.",
                     entityType = "KNOWLEDGE",
                     entityId = id
                 )
@@ -1334,57 +1338,21 @@ class DexterActionExecutor(
                     else -> "Not Installed"
                 }
 
-                val runtime = Runtime.getRuntime()
-                val jvmHeapMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024L * 1024L)).coerceAtLeast(1L)
-                val nativeHeapMb = try { Debug.getNativeHeapAllocatedSize() / (1024L * 1024L) } catch (_: Throwable) { 0L }
-                val appRamMb = jvmHeapMb + nativeHeapMb
-
-                val memInfo = ActivityManager.MemoryInfo()
-                var availRamMb = 0L
-                var totalRamMb = 0L
-                try {
-                    val am = ctx.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
-                    if (am != null) {
-                        am.getMemoryInfo(memInfo)
-                        availRamMb = memInfo.availMem / (1024L * 1024L)
-                        totalRamMb = memInfo.totalMem / (1024L * 1024L)
-                    }
-                } catch (_: Throwable) { }
-
-                var batteryPct = -1
-                var isCharging = false
-                try {
-                    val bm = ctx.getSystemService(Context.BATTERY_SERVICE) as? BatteryManager
-                    if (bm != null) {
-                        val cap = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY)
-                        if (cap in 0..100) batteryPct = cap
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.M) {
-                            isCharging = bm.isCharging
-                        }
-                    }
-                    if (batteryPct < 0) {
-                        val batIntent = ctx.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
-                        if (batIntent != null) {
-                            val level = batIntent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
-                            val scale = batIntent.getIntExtra(BatteryManager.EXTRA_SCALE, 100)
-                            if (level >= 0 && scale > 0) batteryPct = (level * 100) / scale
-                            val st = batIntent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
-                            isCharging = st == BatteryManager.BATTERY_STATUS_CHARGING || st == BatteryManager.BATTERY_STATUS_FULL
-                        }
-                    }
-                } catch (_: Throwable) { }
-
-                val ramSummary = if (totalRamMb > 0L) {
-                    "App RAM: ${appRamMb} MB (Device free: ${availRamMb} MB / ${totalRamMb} MB)"
+                val telemetry = DeviceHardwareProfile.getLiveDeviceTelemetry(ctx)
+                val ramSummary = if (telemetry.totalRamMb > 0) {
+                    "App RAM: ${telemetry.appRamMb} MB (Device free: ${telemetry.availRamMb} MB / ${telemetry.totalRamMb} MB)"
                 } else {
-                    "App RAM: ${appRamMb} MB"
+                    "App RAM: ${telemetry.appRamMb} MB"
                 }
-                val batterySummary = if (batteryPct in 0..100) {
-                    "Battery: $batteryPct%${if (isCharging) " (Charging)" else ""}"
+                val batterySummary = if (telemetry.batteryPercent in 0..100) {
+                    "Battery: ${telemetry.batteryPercent}%${if (telemetry.isCharging) " (Charging)" else ""}"
                 } else {
                     "Battery: unavailable"
                 }
-                val msg = "$ramSummary. $batterySummary. $totalRecords total records across 16 segments. " +
+                val storageSummary = if (telemetry.totalStorageMb > 0L) {
+                    " | Storage: ${telemetry.availStorageMb} MB free / ${telemetry.totalStorageMb} MB"
+                } else ""
+                val msg = "${telemetry.deviceName} (${telemetry.osAndAbi}). $ramSummary. $batterySummary$storageSummary. $totalRecords total records across 16 segments. " +
                     "Needle 3: $needleStatus | GGUF: $gemmaStatus | Laya: $layaStatus."
                 ActionResult(
                     success = true,
@@ -1392,12 +1360,18 @@ class DexterActionExecutor(
                     message = msg,
                     entityType = "SYSTEM",
                     data = mapOf(
+                        "deviceName" to telemetry.deviceName,
+                        "osAndAbi" to telemetry.osAndAbi,
+                        "socOrHardware" to telemetry.socOrHardware,
                         "totalRecords" to totalRecords,
-                        "appRamMb" to appRamMb,
-                        "availRamMb" to availRamMb,
-                        "totalRamMb" to totalRamMb,
-                        "batteryPct" to batteryPct,
-                        "isCharging" to isCharging,
+                        "appRamMb" to telemetry.appRamMb,
+                        "availRamMb" to telemetry.availRamMb,
+                        "totalRamMb" to telemetry.totalRamMb,
+                        "batteryPct" to telemetry.batteryPercent,
+                        "isCharging" to telemetry.isCharging,
+                        "availStorageMb" to telemetry.availStorageMb,
+                        "totalStorageMb" to telemetry.totalStorageMb,
+                        "dbSizeKb" to telemetry.dbSizeKb,
                         "layaStatus" to layaStatus,
                         "needleStatus" to needleStatus,
                         "gemmaStatus" to gemmaStatus

@@ -67,10 +67,10 @@ class Gemma3Engine private constructor(private val context: Context) {
 
     fun getActiveBrainLabel(): String {
         val name = modelFile.name.lowercase()
-        return if (name.contains("qwen")) {
-            "Qwen 2.5 0.5B Instruct (Smart Jarvis)"
-        } else {
-            "Gemma 3 270M-IT (Lite / Fast)"
+        return when {
+            name.contains("1.5b") -> "Qwen 2.5 1.5B Instruct (Pro Jarvis)"
+            name.contains("qwen") -> "Qwen 2.5 0.5B Instruct (Smart Jarvis)"
+            else -> "Gemma 3 270M-IT (Lite / Fast)"
         }
     }
 
@@ -124,6 +124,7 @@ class Gemma3Engine private constructor(private val context: Context) {
 
     private suspend fun openSmolLmInstance(file: File): SmolLM {
         val optimalThreads = DeviceHardwareProfile.getOptimalThreadCount(context)
+        val adaptiveContextSize = DeviceHardwareProfile.getOptimalContextSize(context)
         val instance = SmolLM()
         instance.load(
             file.absolutePath,
@@ -131,8 +132,8 @@ class Gemma3Engine private constructor(private val context: Context) {
                 minP = 0.05f,
                 temperature = 0.4f,
                 storeChats = false,
-                contextSize = 1024L,
-                chatTemplate = null, // Read official Gemma 3 Jinja chat template from GGUF metadata
+                contextSize = adaptiveContextSize,
+                chatTemplate = null, // Read official GGUF Jinja chat template
                 numThreads = optimalThreads,
                 useMmap = true,
                 useMlock = false
@@ -237,10 +238,11 @@ class Gemma3Engine private constructor(private val context: Context) {
     ): String = withContext(Dispatchers.IO) {
         resetIdleTimer()
 
+        val maxPacketChars = DexterRagRetriever.getMaxPacketChars(context)
         val userPrompt = buildString {
             if (contextData.isNotBlank()) {
                 append("Scoped Memory & Records:\n")
-                append(contextData.trim().take(DexterRagRetriever.MAX_PACKET_CHARS))
+                append(contextData.trim().take(maxPacketChars))
                 append("\n\n")
             }
             append("User Request: ")
@@ -338,8 +340,9 @@ class Gemma3Engine private constructor(private val context: Context) {
         stopOnBalancedJson: Boolean = false
     ): String = inferenceMutex.withLock {
         var model = smolLm ?: return@withLock ""
-        // Reset session if accumulated prompt history approaches the 1024-token window
-        if (try { model.getContextLengthUsed() } catch (_: Throwable) { 0 } > 700) {
+        // Reset session if accumulated prompt history approaches the adaptive context window (72% threshold)
+        val refreshThreshold = (DeviceHardwareProfile.getOptimalContextSize(context) * 0.72).toInt()
+        if (try { model.getContextLengthUsed() } catch (_: Throwable) { 0 } > refreshThreshold) {
             val f = modelFile
             closeNativeLocked()
             val refreshed = openSmolLmInstance(f)

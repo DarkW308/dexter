@@ -89,6 +89,9 @@ class ProfileActivity : ComponentActivity() {
                     onPurgeDomains = { domains ->
                         purgeSelectedDomains(domains) { refreshMetrics() }
                     },
+                    onClearDemoData = {
+                        performClearDemoData { refreshMetrics() }
+                    },
                     onFactoryReset = {
                         performFactoryReset { refreshMetrics() }
                     },
@@ -193,6 +196,28 @@ class ProfileActivity : ComponentActivity() {
                     Toast.LENGTH_SHORT
                 ).show()
                 onComplete()
+            }
+        }
+    }
+
+    private fun performClearDemoData(onComplete: () -> Unit) {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val success = repository.clearDemoData()
+            withContext(Dispatchers.Main) {
+                if (success) {
+                    Toast.makeText(
+                        this@ProfileActivity,
+                        "Demo data cleared. Account reset to ₹0 with safety rules kept.",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                    onComplete()
+                } else {
+                    Toast.makeText(
+                        this@ProfileActivity,
+                        "Unable to clear demo data",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                }
             }
         }
     }

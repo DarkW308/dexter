@@ -236,6 +236,8 @@ object DexterCapabilityMatrix {
             displayColumn = "title",
             secondaryTextColumn = "content",
             statusColumn = "category",
+            ftsTable = "journal_fts",
+            ftsColumns = listOf("title", "content", "mood", "category"),
             supportedOps = setOf(SegmentOp.CREATE, SegmentOp.COUNT, SegmentOp.LIST, SegmentOp.SEARCH, SegmentOp.UPDATE, SegmentOp.DELETE),
             fieldSchemas = listOf(
                 FieldSchema("content", listOf("text", "body", "note"), "string", requiredOnCreate = true, description = "Journal entry content"),

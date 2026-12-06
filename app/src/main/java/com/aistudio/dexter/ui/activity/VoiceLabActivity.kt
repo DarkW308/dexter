@@ -51,8 +51,10 @@ class VoiceLabActivity : ComponentActivity() {
         layaEngine = LayaEngine.getInstance(this)
         actionExecutor = DexterActionExecutor(repository, this)
 
-        // Seed with a default demonstration query
-        evaluateQuery("spen 50 bucks on fuel")
+        // Inspect default query without mutating production SQLite on launch
+        evaluateQuery("spen 50 bucks on fuel", executeDb = false)
+
+        val isDebugBuild = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
 
         setContent {
             DexterTheme {
@@ -62,10 +64,24 @@ class VoiceLabActivity : ComponentActivity() {
                     modelHealthReports = modelReportsState,
                     isHealthCheckRunning = isHealthCheckRunningState.value,
                     onRunThreeModelHealthCheck = { runThreeModelHealthCheck() },
+                    onLoadDemoData = if (isDebugBuild) { { triggerLoadDemoData() } } else null,
                     onBack = { finish() },
-                    onExecuteQuery = { query -> evaluateQuery(query) },
+                    onExecuteQuery = { query -> evaluateQuery(query, executeDb = true) },
                     onVoiceClick = { launchSpeechRecognizer() }
                 )
+            }
+        }
+    }
+
+    private fun triggerLoadDemoData() {
+        lifecycleScope.launch(Dispatchers.IO) {
+            val loaded = repository.loadDemoData()
+            withContext(Dispatchers.Main) {
+                android.widget.Toast.makeText(
+                    this@VoiceLabActivity,
+                    if (loaded) "Demo showcase data loaded" else "Demo data already present or skipped",
+                    android.widget.Toast.LENGTH_SHORT
+                ).show()
             }
         }
     }
@@ -104,7 +120,7 @@ class VoiceLabActivity : ComponentActivity() {
         }
     }
 
-    private fun evaluateQuery(query: String) {
+    private fun evaluateQuery(query: String, executeDb: Boolean = true) {
         lifecycleScope.launch(Dispatchers.IO) {
             if (query.startsWith("[PROACTIVE]")) {
                 val motiveEngine = ProactiveMotiveEngine.getInstance(this@VoiceLabActivity)
@@ -164,12 +180,13 @@ class VoiceLabActivity : ComponentActivity() {
             // Run full acoustic and Laya slot extraction pipeline
             val trace = layaEngine.analyzePipeline(query)
 
-            // Also execute in real repository to verify SQLite metrics and WAL consistency
-            val parsed = DexterIntentRouter.parse(query)
-            try {
-                actionExecutor.execute(parsed)
-            } catch (e: Exception) {
-                android.util.Log.w("VoiceLabActivity", "Notice during lab execution: ${e.message}")
+            if (executeDb) {
+                val parsed = DexterIntentRouter.parse(query)
+                try {
+                    actionExecutor.execute(parsed)
+                } catch (e: Exception) {
+                    android.util.Log.w("VoiceLabActivity", "Notice during lab execution: ${e.message}")
+                }
             }
 
             withContext(Dispatchers.Main) {

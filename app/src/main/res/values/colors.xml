@@ -1,38 +1,38 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- Apple HIG Deep Graphite & OLED Dark Palette -->
-    <color name="dexter_background">#08090B</color>
-    <color name="dexter_surface">#15171E</color>
-    <color name="dexter_surface_variant">#1C202B</color>
-    <color name="dexter_surface_card">#15171E</color>
+    <!-- DESIGN.md Obsidian Graphite Dark Palette -->
+    <color name="dexter_background">#0C0F14</color>
+    <color name="dexter_surface">#141923</color>
+    <color name="dexter_surface_variant">#1C2331</color>
+    <color name="dexter_surface_card">#141923</color>
 
-    <!-- Apple Accent & Glow Colors -->
-    <color name="dexter_primary">#0A84FF</color>
-    <color name="dexter_primary_glow">#64D2FF</color>
+    <!-- Primary Cobalt Accent & Cyan Highlight -->
+    <color name="dexter_primary">#2F80ED</color>
+    <color name="dexter_primary_glow">#56CCF2</color>
     <color name="dexter_on_primary">#FFFFFF</color>
 
-    <!-- Text & Content Colors -->
-    <color name="dexter_on_background">#FFFFFF</color>
-    <color name="dexter_on_surface">#F2F2F7</color>
-    <color name="dexter_on_surface_variant">#8E8E93</color>
-    <color name="dexter_text_secondary">#8E8E93</color>
+    <!-- High-Contrast Typography Ink -->
+    <color name="dexter_on_background">#F5F7FA</color>
+    <color name="dexter_on_surface">#E4E9F2</color>
+    <color name="dexter_on_surface_variant">#9BA6BC</color>
+    <color name="dexter_text_secondary">#9BA6BC</color>
 
-    <!-- Feedback & Priority Colors (Apple System Palette) -->
-    <color name="dexter_error">#FF453A</color>
-    <color name="dexter_warning">#FF9F0A</color>
-    <color name="dexter_success">#30D158</color>
+    <!-- Semantic Status & Priority Palette -->
+    <color name="dexter_error">#EB5757</color>
+    <color name="dexter_warning">#F2994A</color>
+    <color name="dexter_success">#27AE60</color>
 
-    <color name="dexter_priority_critical">#FF453A</color>
-    <color name="dexter_priority_high">#FF9F0A</color>
-    <color name="dexter_priority_normal">#0A84FF</color>
-    <color name="dexter_priority_low">#8E8E93</color>
+    <color name="dexter_priority_critical">#EB5757</color>
+    <color name="dexter_priority_high">#F2994A</color>
+    <color name="dexter_priority_normal">#2F80ED</color>
+    <color name="dexter_priority_low">#9BA6BC</color>
 
     <!-- Service Status Dot Colors -->
-    <color name="status_live">#30D158</color>
-    <color name="status_degraded">#FF9F0A</color>
-    <color name="status_offline">#FF453A</color>
+    <color name="status_live">#27AE60</color>
+    <color name="status_degraded">#F2994A</color>
+    <color name="status_offline">#EB5757</color>
 
-    <!-- Transparent Overlays & Hairline Strokes -->
-    <color name="dexter_modal_scrim">#E608090B</color>
-    <color name="dexter_card_stroke">#262A36</color>
+    <!-- Overlays & Readable Hairline Borders -->
+    <color name="dexter_modal_scrim">#F20C0F14</color>
+    <color name="dexter_card_stroke">#2B3548</color>
 </resources>

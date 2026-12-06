@@ -44,6 +44,7 @@ fun VoiceLabScreen(
     modelHealthReports: List<ModelHealthReport> = emptyList(),
     isHealthCheckRunning: Boolean = false,
     onRunThreeModelHealthCheck: () -> Unit = {},
+    onLoadDemoData: (() -> Unit)? = null,
     onBack: () -> Unit,
     onExecuteQuery: (String) -> Unit,
     onVoiceClick: () -> Unit
@@ -211,6 +212,44 @@ fun VoiceLabScreen(
                         isRunning = isHealthCheckRunning,
                         onRunClick = onRunThreeModelHealthCheck
                     )
+                }
+
+                if (onLoadDemoData != null) {
+                    item {
+                        AppleInsetCard(
+                            modifier = Modifier.fillMaxWidth(),
+                            cornerRadius = 18.dp,
+                            backgroundColor = AppleCardBackground,
+                            borderColor = AppleHairline
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
+                                    Text(
+                                        "Demo Showcase Dataset (Debug Only)",
+                                        color = DexterOnBackground,
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 14.sp
+                                    )
+                                    Text(
+                                        "Populate sample records across segments for testing without affecting release builds",
+                                        color = Color(0xFFA0A5BD),
+                                        fontSize = 11.sp
+                                    )
+                                }
+                                Button(
+                                    onClick = onLoadDemoData,
+                                    colors = ButtonDefaults.buttonColors(containerColor = DexterPrimary),
+                                    modifier = Modifier.testTag("btn_load_demo_data")
+                                ) {
+                                    Text("Load Demo Data", color = Color.Black, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
                 }
 
                 // Visual Pipeline Card

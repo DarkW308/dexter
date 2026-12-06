@@ -149,6 +149,7 @@ class VoiceInteractionDialog(
             clipboard?.setPrimaryClip(android.content.ClipData.newPlainText("Dexter Voice Trace", reportText))
             binding.diagnosticsCard.visibility = View.VISIBLE
             binding.diagnosticsReportText.text = reportText
+            scrollContentToBottom()
             android.widget.Toast.makeText(
                 context,
                 if (flagged != null) "Flagged & copied voice trace to clipboard!" else "Diagnostics copied to clipboard!",
@@ -162,6 +163,7 @@ class VoiceInteractionDialog(
             } else {
                 binding.diagnosticsCard.visibility = View.VISIBLE
                 binding.diagnosticsReportText.text = speechManager.latestDiagnostics.value.formatDiagnosticReport()
+                scrollContentToBottom()
             }
         }
 
@@ -294,6 +296,7 @@ class VoiceInteractionDialog(
                 if (response.isNotBlank()) {
                     binding.responseText.visibility = View.VISIBLE
                     binding.responseText.text = response
+                    scrollContentToBottom()
                 }
             }
         }
@@ -349,7 +352,9 @@ class VoiceInteractionDialog(
                             streamBuffer.append(tokenPiece)
                             val partial = streamBuffer.toString().trimStart()
                             binding.root.post {
+                                binding.responseText.visibility = View.VISIBLE
                                 binding.responseText.text = partial
+                                scrollContentToBottom()
                             }
                         }
                     }
@@ -371,10 +376,14 @@ class VoiceInteractionDialog(
                     pendingDestructiveAction = harnessResult.pendingActionContract
                     binding.confirmationCard.visibility = View.VISIBLE
                     binding.confirmationPromptText.text = prompt
+                    binding.responseText.visibility = View.VISIBLE
                     binding.responseText.text = prompt
+                    scrollContentToBottom()
                     speechManager.speak(prompt)
                 } else {
+                    binding.responseText.visibility = View.VISIBLE
                     binding.responseText.text = harnessResult.summaryText
+                    scrollContentToBottom()
                     speechManager.speak(harnessResult.summaryText)
                     onActionCompleted?.invoke(harnessResult.summaryText)
 
@@ -416,6 +425,15 @@ class VoiceInteractionDialog(
             binding.responseText.text = result.message
             speechManager.speak(result.message)
             onActionCompleted?.invoke(result.message)
+        }
+    }
+
+    private fun scrollContentToBottom() {
+        binding.voiceContentScrollView.post {
+            binding.voiceContentScrollView.smoothScrollTo(
+                0,
+                binding.centerContainer.bottom
+            )
         }
     }
 

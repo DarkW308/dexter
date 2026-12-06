@@ -5,41 +5,44 @@ import android.util.Log
 import com.aistudio.dexter.data.db.DexterDatabaseHelper
 import com.aistudio.dexter.data.repository.DexterRepository
 
+enum class RagCluster(val label: String, val segmentTargets: List<Pair<Int, String>>) {
+    MONEY_GOALS("Money & Goals", listOf(4 to "finance_accounts", 4 to "finance_transactions", 3 to "goals")),
+    WORK_SCHEDULE("Day, Work & Schedule", listOf(1 to "tasks", 2 to "projects", 2 to "project_milestones", 6 to "alarms", 7 to "schedule_blocks")),
+    PEOPLE_ALERTS("People & Alerts", listOf(8 to "relationship_people", 8 to "relationship_interactions", 13 to "attention_events")),
+    HEALTH_HABITS("Health & Habits", listOf(9 to "wellbeing_mood", 9 to "wellbeing_hydration", 9 to "wellbeing_sleep", 10 to "wellbeing_habits")),
+    MEMORY_NOTES("Memory & Notes", listOf(11 to "knowledge_documents", 5 to "journal_entries", 12 to "capture_events")),
+    BRIEFING_SYSTEM("Briefings & System", listOf(14 to "briefing_runs", 16 to "audit"))
+}
+
 /**
- * Fast Scoped 16-Segment RAG Retriever budgeted at <= 800 chars (~200 tokens) in < 25ms.
+ * 3-Layer Intent-Scoped Dynamic RAG with Adaptive Hardware Context Budget:
+ * - Lite devices (< 6 GB RAM): <= 1,200 chars (`1024` ctx).
+ * - Standard+ devices (>= 6 GB RAM): <= 2,200 chars (`2048` ctx).
  *
- * Packet sections:
- * 1. Compact offline identity & cached Segment 15 active `system_rules` (invalidated on revision change).
- * 2. Top-3 scoped matches drawn from the top 1-2 candidate segments returned by
- *    [DexterCapabilityMatrix.findCandidateSegments] (never dumps full tables).
- * 3. Last 3 turns from [DexterWorkingMemory.getRecentTurns].
- * 4. Segment 16 `audit` logging for RAG reads & model-driven writes (always with `requestId = ""`
- *    so audit rows never pollute `undo_log`).
+ * Layer 1: Always-On Core (cached on rulesRevision + currentRevision): Strict rules, condensed Core Memory facts, 1-line pulse.
+ * Layer 2: Intent-Scoped Dynamic Retrieval across 1-3 matching segment clusters (3-5 compact rows per cluster).
+ * Layer 3: Working Memory: Active entity + last 2-4 turns from DexterWorkingMemory.
  */
 object DexterRagRetriever {
 
     private const val TAG = "DexterRagRetriever"
     const val MAX_PACKET_CHARS = 800
-    private const val MAX_RECORD_CANDIDATES = 3
-    private const val MAX_RECENT_TURNS = 3
+    const val LITE_MAX_PACKET_CHARS = DeviceHardwareProfile.RAG_BUDGET_LITE_CHARS
+    const val STANDARD_MAX_PACKET_CHARS = DeviceHardwareProfile.RAG_BUDGET_STANDARD_CHARS
+    private const val MAX_RECENT_TURNS = 4
 
     @Volatile
-    private var cachedRulesRevision: Long = -1L
+    private var cachedCoreKey: String = ""
 
     @Volatile
-    private var cachedRulesSection: String = ""
-
-    @Volatile
-    private var cachedCoreMemoryRevision: Long = -1L
-
-    @Volatile
-    private var cachedCoreMemorySection: String = ""
+    private var cachedCoreHeader: Pair<String, String> = "" to "" // coreMemoryLine to rulesLine
 
     data class ScopedRagPacket(
         val text: String,
         val matchedRecordCount: Int,
         val candidateSegments: List<Int>,
-        val latencyMs: Long
+        val latencyMs: Long,
+        val matchedClusters: List<RagCluster> = emptyList()
     )
 
     internal data class ScoredRecord(
@@ -50,37 +53,46 @@ object DexterRagRetriever {
         val rowId: Long
     )
 
+    private val CLUSTER_KEYWORDS: Map<RagCluster, List<String>> = mapOf(
+        RagCluster.MONEY_GOALS to listOf("money", "spend", "spent", "expense", "expenses", "finance", "budget", "balance", "bank", "account", "afford", "rupee", "rs", "₹", "salary", "income", "credit", "debit", "goal", "goals", "saving", "savings", "target"),
+        RagCluster.WORK_SCHEDULE to listOf("task", "tasks", "todo", "pending", "deadline", "project", "projects", "milestone", "work", "focus", "day", "today", "tomorrow", "schedule", "timetable", "calendar", "meeting", "block", "alarm", "alarms", "reminder", "reminders", "wake"),
+        RagCluster.PEOPLE_ALERTS to listOf("who", "person", "people", "friend", "family", "colleague", "doctor", "client", "call", "called", "met", "interaction", "birthday", "contact", "alert", "alerts", "attention", "urgent", "notification", "due", "overdue"),
+        RagCluster.HEALTH_HABITS to listOf("health", "water", "hydrate", "hydration", "drink", "drank", "ml", "sleep", "slept", "bedtime", "wake", "mood", "energy", "feeling", "stress", "habit", "habits", "streak", "routine", "meditation", "workout"),
+        RagCluster.MEMORY_NOTES to listOf("remember", "note", "notes", "diary", "journal", "vault", "knowledge", "fact", "preference", "shift", "password", "pin", "thought", "idea", "capture", "intake", "wrote", "written"),
+        RagCluster.BRIEFING_SYSTEM to listOf("briefing", "summary", "overview", "evening", "morning", "audit", "system", "ram", "memory", "battery", "device", "model", "status", "diagnostic", "history", "performance")
+    )
+
+    fun getMaxPacketChars(context: Context?): Int = DeviceHardwareProfile.getRagBudgetChars(context)
+
     fun invalidateRulesCache() {
-        cachedRulesRevision = -1L
-        cachedRulesSection = ""
-        cachedCoreMemoryRevision = -1L
-        cachedCoreMemorySection = ""
+        cachedCoreKey = ""
+        cachedCoreHeader = "" to ""
+    }
+
+    fun classifyRetrievalClusters(query: String, maxClusters: Int = 3): List<RagCluster> {
+        val lower = DexterIntentRouter.normalizeSpokenText(query).lowercase()
+        val scored = RagCluster.entries.mapNotNull { cluster ->
+            val hits = CLUSTER_KEYWORDS[cluster].orEmpty().count { kw ->
+                Regex("\\b${Regex.escape(kw)}\\b").containsMatchIn(lower)
+            }
+            if (hits > 0) cluster to hits else null
+        }.sortedByDescending { it.second }.map { it.first }
+
+        return if (scored.isNotEmpty()) {
+            scored.take(maxClusters)
+        } else {
+            listOf(RagCluster.WORK_SCHEDULE, RagCluster.MONEY_GOALS, RagCluster.HEALTH_HABITS).take(maxClusters)
+        }
     }
 
     internal fun formatCoreMemorySummary(docs: List<com.aistudio.dexter.data.model.DocumentItem>): String {
         val coreDocs = docs.filter { it.isCoreMemory }
         if (coreDocs.isEmpty()) return ""
-        val joined = coreDocs.take(3).joinToString("; ") { doc ->
+        val joined = coreDocs.take(4).joinToString("; ") { doc ->
             val snippet = doc.content.ifBlank { doc.excerpt }.replace("\n", " ").replace(Regex("\\s+"), " ").trim()
-            "${doc.title.trim().take(28)}: ${snippet.take(48)}"
+            "${doc.title.trim().take(28)}: ${snippet.take(56)}"
         }
-        return "CoreMemory: ${joined.take(185)}"
-    }
-
-    fun getCoreMemorySummary(repository: DexterRepository): String {
-        val currentRev = DexterRepository.currentRevision
-        if (cachedCoreMemoryRevision == currentRev) {
-            return cachedCoreMemorySection
-        }
-        val coreDocs = try {
-            repository.listDocuments(query = "", categoryFilter = "CORE_MEMORY")
-        } catch (_: Exception) {
-            emptyList()
-        }
-        val summary = formatCoreMemorySummary(coreDocs)
-        cachedCoreMemorySection = summary
-        cachedCoreMemoryRevision = currentRev
-        return summary
+        return "CoreMemory: ${joined.take(220)}"
     }
 
     internal fun formatRulesSummary(rules: List<com.aistudio.dexter.data.model.RuleItem>): String {
@@ -88,79 +100,92 @@ object DexterRagRetriever {
             .filter { it.isEnabled }
             .sortedByDescending { it.enforcementLevel.equals("Strict", ignoreCase = true) }
         return if (activeRules.isEmpty()) {
-            "Rules: default offline personal assistant rules."
+            "Rules: default offline privacy rules."
         } else {
             val joined = activeRules.take(4).joinToString("; ") {
                 "[${it.enforcementLevel}] ${it.ruleText.trim().take(60)}"
             }
-            "Rules: ${joined.take(175)}"
+            "Rules: ${joined.take(190)}"
         }
     }
 
-    fun getActiveRulesSummary(repository: DexterRepository): String {
-        val currentRev = DexterRepository.rulesRevision
-        if (cachedRulesRevision == currentRev && cachedRulesSection.isNotEmpty()) {
-            return cachedRulesSection
+    private fun getCachedCoreSections(repository: DexterRepository): Pair<String, String> {
+        val key = "${DexterRepository.rulesRevision}:${DexterRepository.currentRevision}"
+        if (cachedCoreKey == key && (cachedCoreHeader.first.isNotEmpty() || cachedCoreHeader.second.isNotEmpty())) {
+            return cachedCoreHeader
         }
-        val activeRules = try {
-            repository.listRules()
-        } catch (_: Exception) {
-            emptyList()
+        val coreLine = try {
+            formatCoreMemorySummary(repository.listDocuments(query = "", categoryFilter = "CORE_MEMORY"))
+        } catch (_: Exception) { "" }
+        val rulesLine = try {
+            formatRulesSummary(repository.listRules())
+        } catch (_: Exception) { "Rules: default offline privacy rules." }
+        return (coreLine to rulesLine).also {
+            cachedCoreHeader = it
+            cachedCoreKey = key
         }
-        val summary = formatRulesSummary(activeRules)
-        cachedRulesSection = summary
-        cachedRulesRevision = currentRev
-        return summary
     }
+
+    fun getCoreMemorySummary(repository: DexterRepository): String = getCachedCoreSections(repository).first
+    fun getActiveRulesSummary(repository: DexterRepository): String = getCachedCoreSections(repository).second
 
     fun retrieveContextPacket(
         context: Context,
         query: String,
         repository: DexterRepository,
         dbHelper: DexterDatabaseHelper = DexterDatabaseHelper.getInstance(context),
-        logAuditRead: Boolean = true
+        logAuditRead: Boolean = true,
+        budgetChars: Int = getMaxPacketChars(context)
     ): ScopedRagPacket {
         val start = System.currentTimeMillis()
-        val identityLine = "Dexter (100% offline Jarvis). Status: active."
-        val coreMemoryLine = getCoreMemorySummary(repository)
-        val rulesLine = getActiveRulesSummary(repository)
+        val (coreMemoryLine, rulesLine) = getCachedCoreSections(repository)
+        val clusters = classifyRetrievalClusters(query, maxClusters = 3)
+        val isStandard = budgetChars >= STANDARD_MAX_PACKET_CHARS
 
-        val candidates = DexterCapabilityMatrix.findCandidateSegments(query, maxCount = 2)
-        val topRecords = queryTopScopedRecords(dbHelper, query, candidates)
-        val recentTurns = DexterWorkingMemory.getRecentTurns(MAX_RECENT_TURNS)
-
+        // Layer 1 Live Pulse (balance, spend_today, pending tasks, water, habits, alerts)
         val metricsLine = try {
             val b = repository.getDailyBriefing()
+            val acctBal = dbHelper.listSegment(4, limit = 1, tableName = "finance_accounts")
+                .firstOrNull()?.get("balance_minor")?.let { (it as? Number)?.toLong() }
+                ?: b.netBalancePaise
             val hMl = repository.getHydrationTodayMl()
             val habits = repository.listHabits()
             val habitsDone = habits.count { it.isDoneToday }
             val unackAlerts = repository.listAttentionEvents(includeAcknowledged = false, includeSnoozed = true).size
-            "Metrics: pending=${b.pendingTasksCount}, spent=Rs${b.todaySpentMinor / 100}, water=${hMl}ml, habits=$habitsDone/${habits.size}, alerts=$unackAlerts."
-        } catch (_: Exception) {
-            ""
-        }
+            "Pulse: tasks=${b.pendingTasksCount}, bal=Rs${acctBal / 100}, spent=Rs${b.todaySpentMinor / 100}, water=${hMl}ml, habits=$habitsDone/${habits.size}, alerts=$unackAlerts."
+        } catch (_: Exception) { "" }
 
-        val turnsLines = recentTurns.map { turn ->
-            "U: ${turn.userText.take(55)} -> D: ${turn.dexterReply.take(70)}"
+        // Layer 2: Intent-Scoped Dynamic Retrieval (ONLY selected 1-3 clusters)
+        val scopedRecords = queryClusters(dbHelper, query, clusters, rowsPerTable = if (isStandard) 4 else 3, maxTotal = if (isStandard) 10 else 5)
+
+        // Layer 3: Working Memory (Active Entity + last 2-4 compressed turns)
+        val turnLimit = if (isStandard) MAX_RECENT_TURNS else 2
+        val recentTurns = DexterWorkingMemory.getRecentTurns(turnLimit)
+        val activeEntity = DexterWorkingMemory.describeActiveEntity().takeIf { it != "none" }
+        val turnsLines = buildList {
+            activeEntity?.let { add("Active: $it") }
+            recentTurns.forEach { t -> add("U: ${t.userText.take(55)} -> D: ${t.dexterReply.take(75)}") }
         }
 
         val packet = assembleBudgetedPacket(
-            identityLine = identityLine,
+            identityLine = "Dexter (100% offline Jarvis). Clusters=${clusters.joinToString(",") { it.name }}.",
             rulesLine = rulesLine,
             metricsLine = metricsLine,
-            recordLines = topRecords.map { it.line },
+            recordLines = scopedRecords.map { it.line },
             turnLines = turnsLines,
-            coreMemoryLine = coreMemoryLine
+            coreMemoryLine = coreMemoryLine,
+            maxBudgetChars = budgetChars
         )
 
+        val candidateSegs = clusters.flatMap { c -> c.segmentTargets.map { it.first } }.distinct()
         val latency = System.currentTimeMillis() - start
         if (logAuditRead) {
             try {
                 repository.logAudit(
                     action = "RAG_READ",
-                    details = "segs=${candidates.map { it.segmentId }} hits=${topRecords.size} chars=${packet.length} ${latency}ms",
+                    details = "clusters=${clusters.map { it.name }} segs=$candidateSegs hits=${scopedRecords.size} chars=${packet.length}/$budgetChars ${latency}ms",
                     actorType = "HARNESS2_RAG",
-                    requestId = "" // Never overwrite undo_log
+                    requestId = ""
                 )
             } catch (e: Exception) {
                 Log.w(TAG, "RAG audit read notice: ${e.message}")
@@ -169,9 +194,10 @@ object DexterRagRetriever {
 
         return ScopedRagPacket(
             text = packet,
-            matchedRecordCount = topRecords.size,
-            candidateSegments = candidates.map { it.segmentId },
-            latencyMs = latency
+            matchedRecordCount = scopedRecords.size,
+            candidateSegments = candidateSegs,
+            latencyMs = latency,
+            matchedClusters = clusters
         )
     }
 
@@ -187,79 +213,88 @@ object DexterRagRetriever {
                 action = "MODEL_WRITE",
                 details = "tier=$tierUsed intent=$intent ok=$success: ${summary.take(120)}",
                 actorType = "HARNESS2_MODEL",
-                requestId = "" // Preserve user's 2-minute undo_log target
+                requestId = ""
             )
         } catch (e: Exception) {
             Log.w(TAG, "Model write audit notice: ${e.message}")
         }
     }
 
+    private fun queryClusters(
+        dbHelper: DexterDatabaseHelper,
+        query: String,
+        clusters: List<RagCluster>,
+        rowsPerTable: Int,
+        maxTotal: Int
+    ): List<ScoredRecord> {
+        val cleanQuery = DexterIntentRouter.normalizeSpokenText(query)
+        val out = mutableListOf<ScoredRecord>()
+        for ((cIdx, cluster) in clusters.withIndex()) {
+            val priorityBoost = (clusters.size - cIdx) * 0.10
+            for ((segId, tbl) in cluster.segmentTargets) {
+                val target = DexterCapabilityMatrix.resolveTarget(segId, tbl) ?: continue
+                val rows = try {
+                    val searchHits = if (cleanQuery.isNotBlank()) dbHelper.listSegment(segId, searchQuery = cleanQuery, limit = rowsPerTable, tableName = tbl) else emptyList()
+                    searchHits.ifEmpty { dbHelper.listSegment(segId, limit = rowsPerTable, tableName = tbl) }
+                } catch (_: Exception) { emptyList() }
+                for (row in rows) {
+                    formatCompactRow(target, row, priorityBoost)?.let { out.add(it) }
+                }
+            }
+        }
+        return out.distinctBy { "${it.segmentId}:${it.rowId}:${it.line}" }
+            .sortedWith(compareByDescending<ScoredRecord> { it.score }.thenByDescending { it.rowId })
+            .take(maxTotal)
+    }
+
+    private fun formatCompactRow(target: ResolvedMatrixTarget, row: Map<String, Any?>, boost: Double): ScoredRecord? {
+        val rowId = (row["id"] as? Number)?.toLong() ?: 0L
+        val seg = target.segment
+        val summary = when (target.tableName) {
+            "finance_accounts" -> "${row["name"] ?: "Account"} bal=Rs${((row["balance_minor"] as? Number)?.toLong() ?: 0L) / 100}"
+            "finance_transactions" -> "${row["description"] ?: "Txn"} ${row["type"] ?: "DR"} Rs${((row["amount_minor"] as? Number)?.toLong() ?: 0L) / 100} (${row["category"] ?: ""})"
+            "wellbeing_hydration" -> "Water ${row["amount_ml"] ?: 0}ml"
+            "wellbeing_sleep" -> "Sleep ${row["duration_text"] ?: ""} (${row["bedtime"]}-${row["waketime"]})"
+            "wellbeing_habits" -> "${row["name"] ?: "Habit"} streak=${row["streak_count"] ?: 0}d done=${row["is_done_today"] ?: 0}"
+            else -> {
+                val disp = (row[target.displayColumn] ?: row["name"] ?: row["title"] ?: row["rule_text"] ?: row["note_text"] ?: row["description"])
+                    ?.toString()?.trim().orEmpty()
+                if (disp.isBlank()) return null
+                val extra = listOfNotNull(target.statusColumn?.let { row[it]?.toString() }, target.priorityColumn?.let { row[it]?.toString() })
+                    .filter { it.isNotBlank() }.joinToString("/")
+                if (extra.isNotBlank()) "${disp.take(64)} ($extra)" else disp.take(68)
+            }
+        }
+        return ScoredRecord(
+            segmentId = seg.segmentId,
+            segmentTitle = seg.segmentTitle,
+            line = "[S${seg.segmentId}:${target.tableName}] $summary",
+            score = boost + (rowId.coerceAtMost(500) * 0.0001),
+            rowId = rowId
+        )
+    }
+
     internal fun scoreCandidateRows(
         cleanQuery: String,
         candidates: List<SegmentCapability>,
+        limit: Int = 3,
         rowsLoader: (segmentId: Int, tableName: String) -> List<Map<String, Any?>>
     ): List<ScoredRecord> {
         val scored = mutableListOf<ScoredRecord>()
         for ((candIdx, seg) in candidates.withIndex()) {
-            val subTablesToCheck = if (seg.subTables.isNotEmpty()) {
-                val explicitSub = DexterCapabilityMatrix.resolveTargetFromText(cleanQuery)
-                    ?.takeIf { it.segment.segmentId == seg.segmentId }?.subTable
-                if (explicitSub != null) listOf(explicitSub.tableName) else seg.subTables.take(2).map { it.tableName }
-            } else {
-                listOf(seg.tableName)
-            }
-
-            for (tbl in subTablesToCheck) {
+            val tables = if (seg.subTables.isNotEmpty()) listOf(seg.tableName) + seg.subTables.take(2).map { it.tableName } else listOf(seg.tableName)
+            for (tbl in tables) {
                 val target = DexterCapabilityMatrix.resolveTarget(seg.segmentId, tbl) ?: continue
-                val rows = rowsLoader(seg.segmentId, tbl)
-                for (row in rows) {
-                    val display = (row[target.displayColumn] ?: row["name"] ?: row["title"] ?: row["rule_text"] ?: row["note_text"] ?: row["description"])
-                        ?.toString()?.trim().orEmpty()
-                    if (display.isBlank()) continue
-                    val statusVal = target.statusColumn?.let { row[it]?.toString() }
-                    val priVal = target.priorityColumn?.let { row[it]?.toString() }
-                    val extra = listOfNotNull(statusVal, priVal).filter { it.isNotBlank() }.joinToString("/")
-                    val rowId = (row["id"] as? Number)?.toLong() ?: 0L
-                    val semantic = DexterDatabaseHelper.scoreEntityCandidate(cleanQuery, display, extra)
-                    val totalScore = semantic + (if (candIdx == 0) 0.12 else 0.04) + (rowId.coerceAtMost(1000) * 0.00001)
-                    val formatted = buildString {
-                        append("[S${seg.segmentId}:${seg.segmentTitle}] ")
-                        append(display.take(64))
-                        if (extra.isNotBlank()) append(" ($extra)")
-                    }
-                    scored.add(
-                        ScoredRecord(
-                            segmentId = seg.segmentId,
-                            segmentTitle = seg.segmentTitle,
-                            line = formatted,
-                            score = totalScore,
-                            rowId = rowId
-                        )
-                    )
+                for (row in rowsLoader(seg.segmentId, tbl)) {
+                    val rec = formatCompactRow(target, row, if (candIdx == 0) 0.12 else 0.04) ?: continue
+                    val semantic = DexterDatabaseHelper.scoreEntityCandidate(cleanQuery, rec.line)
+                    scored.add(rec.copy(score = semantic + rec.score))
                 }
             }
         }
-
-        return scored
-            .distinctBy { "${it.segmentId}:${it.rowId}:${it.line}" }
+        return scored.distinctBy { "${it.segmentId}:${it.rowId}:${it.line}" }
             .sortedWith(compareByDescending<ScoredRecord> { it.score }.thenByDescending { it.rowId })
-            .take(MAX_RECORD_CANDIDATES)
-    }
-
-    private fun queryTopScopedRecords(
-        dbHelper: DexterDatabaseHelper,
-        query: String,
-        candidates: List<SegmentCapability>
-    ): List<ScoredRecord> {
-        val cleanQuery = DexterIntentRouter.normalizeSpokenText(query)
-        return scoreCandidateRows(cleanQuery, candidates) { segId, tbl ->
-            try {
-                val ftsRows = dbHelper.listSegment(segId, searchQuery = cleanQuery, limit = 5, tableName = tbl)
-                if (ftsRows.isNotEmpty()) ftsRows else dbHelper.listSegment(segId, limit = 5, tableName = tbl)
-            } catch (_: Exception) {
-                emptyList()
-            }
-        }
+            .take(limit)
     }
 
     internal fun assembleBudgetedPacket(
@@ -268,16 +303,16 @@ object DexterRagRetriever {
         metricsLine: String,
         recordLines: List<String>,
         turnLines: List<String>,
-        coreMemoryLine: String = ""
+        coreMemoryLine: String = "",
+        maxBudgetChars: Int = MAX_PACKET_CHARS
     ): String {
         val sb = StringBuilder()
         fun tryAppend(section: String) {
             if (section.isBlank()) return
             val sep = if (sb.isEmpty()) "" else "\n"
-            val remaining = MAX_PACKET_CHARS - sb.length - sep.length
+            val remaining = maxBudgetChars - sb.length - sep.length
             if (remaining <= 0) return
-            sb.append(sep)
-            sb.append(if (section.length <= remaining) section else section.take(remaining))
+            sb.append(sep).append(if (section.length <= remaining) section else section.take(remaining))
         }
 
         tryAppend(identityLine)
@@ -285,24 +320,18 @@ object DexterRagRetriever {
         tryAppend(rulesLine)
         tryAppend(metricsLine)
         if (recordLines.isNotEmpty()) {
-            tryAppend("Top Records:")
+            tryAppend("Scoped Records:")
             for (r in recordLines) {
-                if (sb.length + r.length + 3 <= MAX_PACKET_CHARS) {
-                    tryAppend("- $r")
-                }
+                if (sb.length + r.length + 3 <= maxBudgetChars) tryAppend("- $r")
             }
         }
-        if (turnLines.isNotEmpty()) {
-            val remaining = MAX_PACKET_CHARS - sb.length
-            if (remaining > 28) {
-                tryAppend("Recent Turns:")
-                for (t in turnLines) {
-                    if (sb.length + 12 >= MAX_PACKET_CHARS) break
-                    tryAppend("- $t")
-                }
+        if (turnLines.isNotEmpty() && maxBudgetChars - sb.length > 28) {
+            tryAppend("Working Memory:")
+            for (t in turnLines) {
+                if (sb.length + 12 >= maxBudgetChars) break
+                tryAppend("- $t")
             }
         }
-
-        return if (sb.length > MAX_PACKET_CHARS) sb.substring(0, MAX_PACKET_CHARS) else sb.toString()
+        return if (sb.length > maxBudgetChars) sb.substring(0, maxBudgetChars) else sb.toString()
     }
 }

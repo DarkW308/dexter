@@ -831,6 +831,7 @@ class DexterRepository(val context: Context) {
 
     // Segment 10: Habits & Streaks (Building & Quitting)
     fun listHabits(): List<HabitItem> {
+        dbHelper.rolloverStaleHabitsIfNeeded()
         val list = mutableListOf<HabitItem>()
         val db = dbHelper.readableDatabase
         val cursor = db.rawQuery("SELECT id, name, frequency, reminder_time, streak_count, is_done_today, habit_type, category, quit_reason FROM wellbeing_habits ORDER BY id DESC", null)
@@ -1401,13 +1402,13 @@ class DexterRepository(val context: Context) {
             put("date_string", todayStr)
             put("tasks_count", pendingCount)
             put("spent_minor", 0L)
-            put("weather_text", "28°C Sunny")
+            put("weather_text", "Offline (no weather)")
             put("created_at", System.currentTimeMillis())
         }
         val id = db.insert("briefing_runs", null, values)
         logAudit("INTAKE_SYNTHESIS_MORNING", "Synthesized Morning Briefing from data intake")
         notifyDataChanged()
-        return BriefingItem(id, title, summary, todayStr, pendingCount, 0L, "28°C Sunny")
+        return BriefingItem(id, title, summary, todayStr, pendingCount, 0L, "Offline (no weather)")
     }
 
     fun synthesizeEndOfDaySummaryFromIntake(): BriefingItem {
@@ -1437,13 +1438,13 @@ class DexterRepository(val context: Context) {
             put("date_string", todayStr)
             put("tasks_count", pendingTasks)
             put("spent_minor", spentToday)
-            put("weather_text", "24°C Clear")
+            put("weather_text", "Offline (no weather)")
             put("created_at", System.currentTimeMillis())
         }
         val id = db.insert("briefing_runs", null, values)
         logAudit("INTAKE_SYNTHESIS_EVENING", "Synthesized End-of-Day Summary from data intake")
         notifyDataChanged()
-        return BriefingItem(id, title, summary, todayStr, pendingTasks, spentToday, "24°C Clear")
+        return BriefingItem(id, title, summary, todayStr, pendingTasks, spentToday, "Offline (no weather)")
     }
 
     // Segment 13: Attention & Priority Feed
@@ -1637,7 +1638,7 @@ class DexterRepository(val context: Context) {
                         dateString = it.getString(3) ?: "",
                         tasksCount = it.getInt(4),
                         spentMinor = it.getLong(5),
-                        weatherText = it.getString(6) ?: "28°C Sunny"
+                        weatherText = it.getString(6) ?: "Offline (no weather)"
                     )
                 )
             }
@@ -1651,10 +1652,10 @@ class DexterRepository(val context: Context) {
         val balance = finance.getNetBalance()
         val spentToday = finance.summarizeExpenses().first
         val todayStr = java.text.SimpleDateFormat("MMM d, yyyy", Locale.getDefault()).format(Date())
-        val topTask = tasks.listPendingTasks(1).firstOrNull()?.title ?: "Complete daily priorities"
+        val topTask = tasks.listPendingTasks(1).firstOrNull()?.title ?: "No pending tasks"
 
         val title = "Executive Briefing — $todayStr"
-        val summary = "$pendingCount tasks scheduled today. ₹${spentToday / 100} spent today. Weather: 28°C sunny. High priority: $topTask."
+        val summary = "$pendingCount tasks scheduled today. ₹${spentToday / 100} spent today. Top priority: $topTask."
 
         val values = ContentValues().apply {
             put("title", title)
@@ -1662,11 +1663,11 @@ class DexterRepository(val context: Context) {
             put("date_string", todayStr)
             put("tasks_count", pendingCount)
             put("spent_minor", spentToday)
-            put("weather_text", "28°C Sunny")
+            put("weather_text", "Offline (no weather)")
         }
         val id = db.insert("briefing_runs", null, values)
         notifyDataChanged()
-        return BriefingItem(id, title, summary, todayStr, pendingCount, spentToday, "28°C Sunny")
+        return BriefingItem(id, title, summary, todayStr, pendingCount, spentToday, "Offline (no weather)")
     }
 
     fun deleteBriefing(id: Long): Boolean {
@@ -1719,8 +1720,8 @@ class DexterRepository(val context: Context) {
 
         val topTask = priorityTasks.firstOrNull()?.title
             ?: tasks.listPendingTasks(1).firstOrNull()?.title
-            ?: "Deep architecture & sprint execution"
-        val sleepText = sleep?.let { "${it.durationText} (${it.qualityLabel.lowercase()})" } ?: "7h 20m of restful recovery"
+            ?: "No pending priority tasks"
+        val sleepText = sleep?.let { "${it.durationText} (${it.qualityLabel.lowercase()})" } ?: "no sleep logged"
         val blocksCount = scheduleBlocks.size
 
         val activeProjects = listProjects().filter { it.status.equals("ACTIVE", ignoreCase = true) }
@@ -1738,21 +1739,21 @@ class DexterRepository(val context: Context) {
         val dayIdx = (Calendar.getInstance().get(Calendar.DAY_OF_WEEK) - 1).coerceIn(0, quotes.size - 1)
         val (quoteText, quoteAuthor) = quotes[dayIdx]
 
-        val summary = "Good morning. Calibrated after $sleepText and ₹${spent / 100} logged in yesterday's ledger. You completed ${taskCounts.completed} tasks yesterday with ${taskCounts.pending} active. Today features $blocksCount scheduled blocks, leading off with ${scheduleBlocks.firstOrNull()?.title ?: "Deep Work"}. Priority #1: \"$topTask\"."
+        val summary = "Good morning. Sleep: $sleepText. Ledger today: ₹${spent / 100}. Completed ${taskCounts.completed} tasks with ${taskCounts.pending} active. Today has $blocksCount scheduled block(s)${scheduleBlocks.firstOrNull()?.let { " starting with ${it.title}" } ?: ""}. Focus #1: \"$topTask\"."
 
         return MorningBriefingReport(
             title = "Morning Briefing — $todayStr",
             dateString = todayStr,
             executiveSummary = summary,
-            weatherText = "28°C · Sunny & Clear",
+            weatherText = "Offline (no weather)",
             yesterdayCompletedTasks = completedTasks.take(5),
             yesterdayCompletedCount = taskCounts.completed,
             yesterdayPendingCount = taskCounts.pending,
             yesterdayEveningReflection = reflectionText,
-            yesterdayIntakeCount = if (yesterdayIntakeCount > 0) yesterdayIntakeCount else allCaptures.size,
+            yesterdayIntakeCount = yesterdayIntakeCount,
             yesterdaySpentMinor = spent,
             lastNightSleep = sleep,
-            yesterdayWaterMl = if (water > 0) water else 2500,
+            yesterdayWaterMl = water,
             habitsMaintainedCount = habits,
             todayScheduleBlocks = scheduleBlocks,
             todayPriorityTasks = priorityTasks,
@@ -1793,7 +1794,7 @@ class DexterRepository(val context: Context) {
             "Projects stand at ${avgProgress}% average progress with ${100 - avgProgress}% pending."
         } else "All project milestones calibrated."
 
-        val reflectionSummary = "Mission accomplished for $todayStr. You completed ${taskCounts.completed} tasks today (${completionPercent}% completion rate). $projectsPendingSummary Logged ${if (water > 0) water else 2400}mL hydration and ₹${spent / 100} ledger outflow. Evening rest window now initiated."
+        val reflectionSummary = "Summary for $todayStr: ${taskCounts.completed} tasks completed (${completionPercent}% completion rate). $projectsPendingSummary Logged ${water}ml hydration and ₹${spent / 100} ledger outflow."
 
         return EndOfDaySummaryReport(
             title = "End-of-Day Summary — $todayStr",
@@ -1805,7 +1806,7 @@ class DexterRepository(val context: Context) {
             completionPercentage = completionPercent,
             activeProjects = activeProjects,
             activeGoals = activeGoals,
-            waterMl = if (water > 0) water else 2400,
+            waterMl = water,
             sleep = sleep,
             mood = mood,
             habitsMaintainedCount = habits,
@@ -1863,21 +1864,57 @@ class DexterRepository(val context: Context) {
 
     // Segment 16: System Diagnostics & Local Engine (Audit & Integrity)
     fun getDiagnostics(): DiagnosticsInfo {
-        val runtime = Runtime.getRuntime()
-        val usedRamMb = ((runtime.totalMemory() - runtime.freeMemory()) / (1024 * 1024)).toInt().coerceIn(40, 115)
-        val dbFile = dbHelper.readableDatabase.path
-        val dbSizeKb = try {
-            java.io.File(dbFile).length() / 1024
-        } catch (_: Exception) { 324L }
+        val telemetry = com.aistudio.dexter.engine.DeviceHardwareProfile.getLiveDeviceTelemetry(context)
+        val needleEngine = com.aistudio.dexter.engine.Needle3Engine.getInstance(context)
+        val gemmaEngine = com.aistudio.dexter.engine.Gemma3Engine.getInstance(context)
+        val needleLabel = when {
+            needleEngine.isDaemonRunning() -> "Warm (:8081)"
+            needleEngine.isRuntimeInstalled() -> "Installed"
+            else -> "Fallback"
+        }
+        val gemmaLabel = when {
+            gemmaEngine.isLoadedInMemory() -> "Loaded"
+            gemmaEngine.isInstalled() -> "Ready"
+            else -> "Not Installed"
+        }
+        val segs = try { getAllSegments() } catch (_: Exception) { emptyList() }
+        val perSegmentCounts = segs.associate { it.segmentNumber to it.itemCount }
+        val totalRecords = segs.sumOf { it.itemCount }
 
         return DiagnosticsInfo(
-            ramUsedMb = usedRamMb,
-            ramBudgetMb = 120,
-            dbSizeKb = dbSizeKb.coerceAtLeast(100L),
+            deviceName = telemetry.deviceName,
+            osAndAbi = telemetry.osAndAbi,
+            socOrHardware = telemetry.socOrHardware,
+            ramUsedMb = telemetry.appRamMb,
+            availRamMb = telemetry.availRamMb,
+            totalRamMb = telemetry.totalRamMb,
+            ramBudgetMb = telemetry.ramBudgetMb,
+            batteryPercent = telemetry.batteryPercent,
+            isCharging = telemetry.isCharging,
+            availStorageMb = telemetry.availStorageMb,
+            totalStorageMb = telemetry.totalStorageMb,
+            dbSizeKb = telemetry.dbSizeKb,
+            totalRecords = totalRecords,
+            perSegmentCounts = perSegmentCounts,
             walMode = true,
-            modelStatus = "Needle 3 Offline (Ready)",
+            modelStatus = "Needle 3: $needleLabel | GGUF: $gemmaLabel",
             integrityStatus = "OK"
         )
+    }
+
+    fun clearDemoData(): Boolean {
+        val cleared = dbHelper.clearUserAndDemoData()
+        com.aistudio.dexter.engine.DexterWorkingMemory.clear()
+        com.aistudio.dexter.engine.DexterRagRetriever.invalidateRulesCache()
+        if (cleared) notifyRulesChanged()
+        return cleared
+    }
+
+    fun loadDemoData(): Boolean {
+        val loaded = dbHelper.loadDemoData()
+        com.aistudio.dexter.engine.DexterRagRetriever.invalidateRulesCache()
+        if (loaded) notifyRulesChanged()
+        return loaded
     }
 
     fun vacuumDatabase(): Boolean {
@@ -1935,7 +1972,7 @@ class DexterRepository(val context: Context) {
             SegmentInfo(13, "Attention & Priority Feed", "Intelligence", "🚨", "Cognitive load gauge, tiered critical alerts, multi-window snooze, and system integrity scans", listOf("attention_events"), count("attention_events")),
             SegmentInfo(14, "Daily Briefings & Summaries", "Intelligence", "🌅", "Timeline of past briefings, readable summary cards, and manual run", listOf("briefing_runs"), count("briefing_runs")),
             SegmentInfo(15, "Safety & System Rules", "System & Security", "🛡️", "Policy toggles, PIN safeguards, rate limits, and custom rules", listOf("system_rules"), count("system_rules")),
-            SegmentInfo(16, "System Diagnostics & Integrity", "System & Security", "⚙️", "Real-time 120MB RAM gauge, WAL DB vacuum, and audit action ledger", listOf("audit"), count("audit"))
+            SegmentInfo(16, "System Diagnostics & Integrity", "System & Security", "⚙️", "Live device telemetry, RAM & battery monitor, WAL DB vacuum, and audit ledger", listOf("audit"), count("audit"))
         )
     }
 
@@ -2110,7 +2147,9 @@ class DexterRepository(val context: Context) {
 
     fun factoryReset(context: Context): Boolean {
         val success = com.aistudio.dexter.data.backup.DexterBackupManager.factoryReset(context, dbHelper)
-        if (success) notifyDataChanged()
+        com.aistudio.dexter.engine.DexterWorkingMemory.clear()
+        com.aistudio.dexter.engine.DexterRagRetriever.invalidateRulesCache()
+        if (success) notifyRulesChanged()
         return success
     }
 

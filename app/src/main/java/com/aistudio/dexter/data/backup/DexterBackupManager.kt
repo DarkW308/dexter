@@ -261,7 +261,7 @@ object DexterBackupManager {
             }
 
             // Ensure baseline primary finance account exists if cleared
-            db.execSQL("INSERT OR IGNORE INTO finance_accounts (id, name, balance_minor, currency) VALUES (1, 'Primary Account', 4500000, 'INR')")
+            db.execSQL("INSERT OR IGNORE INTO finance_accounts (id, name, balance_minor, currency) VALUES (1, 'Primary Account', 0, 'INR')")
 
             db.setTransactionSuccessful()
             return RestoreResult(true, restoredRecords, "Successfully restored $restoredRecords records.")
@@ -301,8 +301,8 @@ object DexterBackupManager {
                     Log.w(TAG, "Notice clearing table during reset: ${e.message}")
                 }
             }
-            // Seed baseline account
-            db.execSQL("INSERT OR IGNORE INTO finance_accounts (id, name, balance_minor, currency) VALUES (1, 'Primary Account', 4500000, 'INR')")
+            // Re-seed clean production baseline (₹0 account + 3 safety rules + live SYSTEM_INIT)
+            dbHelper.seedBaselineProductionData(db)
             db.setTransactionSuccessful()
         } catch (e: Exception) {
             Log.e(TAG, "Error during factory reset: ${e.message}")

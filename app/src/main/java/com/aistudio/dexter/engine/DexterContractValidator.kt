@@ -1,6 +1,7 @@
 package com.aistudio.dexter.engine
 
 import com.aistudio.dexter.data.model.Priority
+import com.aistudio.dexter.data.model.RuleItem
 
 open class ContractException(message: String) : Exception(message)
 class ContractValidationError(message: String) : ContractException(message)
@@ -140,6 +141,41 @@ object DexterContractValidator {
         return DESTRUCTIVE_INTENTS.contains(normalizeIntent(intent))
     }
 
+    fun isFinanceDeletion(action: ActionContract): Boolean {
+        val norm = normalizeIntent(action.intent)
+        if (norm == "DELETE_TRANSACTION") return true
+        if (norm == "MATRIX_DELETE") {
+            val segId = (action.parameters["segment"] as? Number)?.toInt()
+            val tbl = (action.parameters["table"] as? String)?.trim()?.lowercase()
+            return segId == 4 || tbl == "finance_transactions" || tbl == "finance_accounts"
+        }
+        return false
+    }
+
+    /**
+     * Enforces enabled `Strict` Segment 15 rules inside the contract validator & T1 executor.
+     */
+    fun enforceSystemRules(action: ActionContract, activeRules: List<RuleItem>) {
+        if (activeRules.isEmpty() || action.confirmed) return
+        val norm = normalizeIntent(action.intent)
+        val isAnyDelete = norm in setOf("CANCEL_TASK", "CANCEL_TASK_TITLE", "CANCEL_ALARMS", "MATRIX_DELETE", "DELETE_TRANSACTION")
+        if (!isAnyDelete) return
+
+        val financeDel = isFinanceDeletion(action)
+        for (rule in activeRules) {
+            if (!rule.isEnabled || !rule.enforcementLevel.equals("Strict", ignoreCase = true)) continue
+            val lower = rule.ruleText.lowercase()
+            val asksConfirm = lower.contains("confirm") || lower.contains("pin") || lower.contains("approval") || lower.contains("verify")
+            if (!asksConfirm) continue
+            val matchesFinance = lower.contains("finance") || lower.contains("expense") || lower.contains("transaction") || lower.contains("money") || lower.contains("spend")
+            val matchesGeneralDelete = !matchesFinance && lower.contains("delete")
+            if ((financeDel && matchesFinance) || matchesGeneralDelete) {
+                val actionLabel = if (financeDel) "deleting finance records" else "deleting this record"
+                throw ConfirmationRequiredException("Strict rule active (${rule.ruleText.trim()}): Confirm before $actionLabel?")
+            }
+        }
+    }
+
     /**
      * Port of validate_envelope from qwen_contract.py.
      */
@@ -193,7 +229,8 @@ object DexterContractValidator {
      */
     fun parseAndValidateAction(
         rawAction: Map<String, Any?>,
-        requestId: String? = null
+        requestId: String? = null,
+        activeRules: List<RuleItem> = emptyList()
     ): ActionContract {
         val rawName = (rawAction["intent"] as? String)
             ?: (rawAction["name"] as? String)
@@ -215,13 +252,15 @@ object DexterContractValidator {
         val rawParams = (rawAction["parameters"] as? Map<String, Any?>) ?: emptyMap()
         val sanitizedParams = sanitizeParameters(intent, rawParams)
 
-        return ActionContract(
+        val contract = ActionContract(
             intent = intent,
             parameters = sanitizedParams,
             actorType = actorType,
             confirmed = confirmed,
             requestId = requestId ?: (rawAction["request_id"] as? String)
         )
+        enforceSystemRules(contract, activeRules)
+        return contract
     }
 
     /**
@@ -317,11 +356,12 @@ object DexterContractValidator {
                 if (amountDouble <= 0.0) {
                     throw ContractValidationError("Expense amount must be greater than zero.")
                 }
-                if (amountDouble > 1_000_000.0) {
+                val minorLong = (params["amountMinor"] as? Number)?.toLong() ?: (amountDouble * 100.0).toLong()
+                if (amountDouble > 1_000_000.0 || minorLong > 100_000_000L) {
                     throw ContractValidationError("Expense amount exceeds single transaction safety threshold (₹1,000,000).")
                 }
                 sanitized["amount"] = amountDouble
-                sanitized["amountMinor"] = params["amountMinor"] ?: (amountDouble * 100).toLong()
+                sanitized["amountMinor"] = minorLong
                 sanitized["description"] = requireText(params, "description", maxLen = 500)
                 sanitized["category"] = (params["category"] as? String)?.trim()?.ifBlank { null } ?: "General"
                 sanitized["type"] = (params["type"] as? String)?.trim()?.uppercase() ?: if (intent == "LOG_EXPENSE") "DEBIT" else "CREDIT"
@@ -428,6 +468,13 @@ object DexterContractValidator {
                     }
                 }
                 sanitized["fields"] = fields
+                if (intent == "MATRIX_CREATE" && segId == 4 && target.tableName == "finance_transactions") {
+                    val minorAmt = (fields["amount_minor"] as? Number)?.toLong()
+                        ?: ((fields["amount"] as? Number)?.toDouble()?.times(100.0))?.toLong()
+                        ?: 0L
+                    if (minorAmt <= 0L) throw ContractValidationError("Finance amount_minor must be > 0.")
+                    if (minorAmt > 100_000_000L) throw ContractValidationError("Expense amount exceeds single transaction safety threshold (₹1,000,000).")
+                }
                 if (params["is_bulk"] == true || targetQuery.equals("ALL", ignoreCase = true)) {
                     sanitized["is_bulk"] = true
                 }
