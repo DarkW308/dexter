@@ -3,8 +3,8 @@
 ## Locations
 - **Original Design Doc:** [dexter_database_alerts_attention_v1.md](../../dexter/architecture_docs/dexter_database_alerts_attention_v1.md) (see also [dexter_database_alerts_attention_v1-1.md](../../dexter/architecture_docs/dexter_database_alerts_attention_v1-1.md))
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L221-L230)
-- **SQLite Table (`DexterDatabaseHelper.kt`):** `attention_events` (`L364`)
-- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 13`, `L441`)
+- **SQLite Table (`DexterDatabaseHelper.kt`):** `attention_events` (`L479`)
+- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 13`, `L443`)
 - **Repository:** `DexterRepository.kt` (`listAttentionEvents()`)
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 13`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
 

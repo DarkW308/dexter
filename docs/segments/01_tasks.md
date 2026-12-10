@@ -4,12 +4,12 @@
 - **Original Design Doc:** [dexter_database_task_architecture_v1.md](../../dexter/architecture_docs/dexter_database_task_architecture_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L68-L77)
 - **SQLite Tables (`DexterDatabaseHelper.kt`):**
-  - Primary: `tasks` (`L541`)
-  - Companion: `task_occurrences` (`L559`, `ON DELETE CASCADE`)
-  - FTS5 Index: `tasks_fts` (`L468`, synced via `tasks_ai`, `tasks_ad`, `tasks_au`)
+  - Primary: `tasks` (`L666`)
+  - Companion: `task_occurrences` (`L684`, `ON DELETE CASCADE`)
+  - FTS5 Index: `tasks_fts` (`L576`, synced via `tasks_ai`, `tasks_ad`, `tasks_au`)
 - **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 1`, `L113`)
 - **Repository:** `app/src/main/java/com/aistudio/dexter/data/repository/TaskRepository.kt`, `DexterRepository.kt`
-- **UI Screens:** `TasksActivity.kt`, `TasksScreen.kt`, `TaskManagerScreen.kt` (reactive via `TaskManagerViewModel`)
+- **UI Screens:** `TasksActivity.kt`, `TaskManagerScreen.kt` (reactive via `TaskManagerViewModel`)
 
 ## Database Schema & Contracts
 - **Columns (`tasks`):** `id`, `title` (`requiredOnCreate`, aliases `name, task_name`), `priority` (`CRITICAL, HIGH, NORMAL, LOW, SOMEDAY`, default `NORMAL`), `project_id`, `status` (`PENDING, IN_PROGRESS, COMPLETED, CANCELLED`, default `PENDING`), `due_at` (epoch ms), `scheduled_start`, `scheduled_end`, `estimated_duration_seconds`, `completion_source`, `created_at`, `notes`, `category` (default `General`), `request_id`.

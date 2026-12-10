@@ -4,9 +4,9 @@
 - **Original Design Doc:** [dexter_database_logging_audit_v1.md](../../dexter/architecture_docs/dexter_database_logging_audit_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L257-L266)
 - **SQLite Tables (`DexterDatabaseHelper.kt`):**
-  - Primary: `audit` (`L404`)
-  - Infrastructure Siblings: `undo_log` (`L415`, `UNDO_WINDOW_MS = 120_000L`), `voice_debug_log` (`L430`, 100-row ring buffer)
-- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 16`, `L497`)
+  - Primary: `audit` (`L519`)
+  - Infrastructure Siblings: `undo_log` (`L530`, `UNDO_WINDOW_MS = 120_000L`), `voice_debug_log` (`L545`, 100-row ring buffer)
+- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 16`, `L499`)
 - **Repository & Executor:** `AuditRepository.kt`, `DexterRepository.kt`, `DexterActionExecutor.kt` (`SYSTEM_DIAGNOSTIC_STATUS`)
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 16`), `SegmentDetailScreen.kt` (reactive via `dataRevision`), `VoiceLabActivity.kt`
 

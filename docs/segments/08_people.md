@@ -4,9 +4,9 @@
 - **Original Design Doc:** [dexter_database_relationships_v1.md](../../dexter/architecture_docs/dexter_database_relationships_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L154-L165)
 - **SQLite Tables (`DexterDatabaseHelper.kt`):**
-  - Primary: `relationship_people` (`L233`)
-  - Companion Sub-Table: `relationship_interactions` (`L251`, `ON DELETE CASCADE`)
-- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 8`, `L288`, including `SubTableSpec("relationship_interactions")`)
+  - Primary: `relationship_people` (`L348`)
+  - Companion Sub-Table: `relationship_interactions` (`L366`, `ON DELETE CASCADE`)
+- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 8`, `L290`, including `SubTableSpec("relationship_interactions")`)
 - **Repository:** `DexterRepository.kt`
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 8`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
 

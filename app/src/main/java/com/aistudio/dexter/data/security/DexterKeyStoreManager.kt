@@ -42,16 +42,34 @@ class DexterKeyStoreManager private constructor(private val context: Context) {
         load(null)
     }
 
+    @Volatile
+    private var sqlCipherLoaded: Boolean = false
+
+    fun isSqlCipherLoaded(): Boolean = sqlCipherLoaded
+
     /**
-     * Initializes SQLCipher native JNI libraries.
+     * Loads SQLCipher native JNI library once; returns false on host JVM tests without Android JNI.
      */
-    fun initializeSqlCipher() {
-        try {
+    fun initializeSqlCipher(): Boolean {
+        if (sqlCipherLoaded) return true
+        return try {
             System.loadLibrary("sqlcipher")
+            sqlCipherLoaded = true
             Log.i(TAG, "SQLCipher native cryptographic engine loaded successfully.")
+            true
         } catch (e: UnsatisfiedLinkError) {
-            Log.w(TAG, "Notice loading sqlcipher library: ${e.message}")
+            sqlCipherLoaded = false
+            Log.w(TAG, "SQLCipher native library unavailable in current runtime: ${e.message}")
+            false
         }
+    }
+
+    /**
+     * Returns a 64-character hex passphrase derived from the 256-bit KeyStore secret so
+     * SQLiteOpenHelper bytes and SQLCipher `ATTACH ... KEY '...'` stay byte-identical.
+     */
+    fun getOrCreateHexPassphrase(): String {
+        return getOrCreateDatabasePassphrase().joinToString("") { "%02x".format(it) }
     }
 
     /**

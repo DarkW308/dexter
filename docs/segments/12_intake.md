@@ -4,9 +4,9 @@
 - **Original Design Doc:** [dexter_database_daily_capture_data_gathering_v1.md](../../dexter/architecture_docs/dexter_database_daily_capture_data_gathering_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L207-L217)
 - **SQLite Tables (`DexterDatabaseHelper.kt`):**
-  - Primary: `capture_events` (`L338`)
-  - Companion Sub-Table: `intake_schedules` (`L352`)
-- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 12`, `L405`, including `SubTableSpec("intake_schedules")`)
+  - Primary: `capture_events` (`L453`)
+  - Companion Sub-Table: `intake_schedules` (`L467`)
+- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 12`, `L407`, including `SubTableSpec("intake_schedules")`)
 - **Repository:** `DexterRepository.kt`
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 12`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
 

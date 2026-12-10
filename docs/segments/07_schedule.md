@@ -3,8 +3,8 @@
 ## Locations
 - **Original Design Doc:** [dexter_database_time_schedule_architecture_v1.md](../../dexter/architecture_docs/dexter_database_time_schedule_architecture_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L142-L151)
-- **SQLite Table (`DexterDatabaseHelper.kt`):** `schedule_blocks` (`L219`)
-- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 7`, `L269`)
+- **SQLite Table (`DexterDatabaseHelper.kt`):** `schedule_blocks` (`L334`)
+- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 7`, `L271`)
 - **Repository:** `DexterRepository.kt`
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 7`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
 

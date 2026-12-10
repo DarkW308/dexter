@@ -1,7 +1,7 @@
 package com.aistudio.dexter.data.repository
 
-import android.database.sqlite.SQLiteDatabase
 import com.aistudio.dexter.data.db.DexterDatabaseHelper
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 
 abstract class BaseRepository(protected val dbHelper: DexterDatabaseHelper) {
     protected val readableDb: SQLiteDatabase

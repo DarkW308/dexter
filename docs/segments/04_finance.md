@@ -4,8 +4,8 @@
 - **Original Design Doc:** [dexter_database_finance_v1.md](../../dexter/architecture_docs/dexter_database_finance_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L106-L115)
 - **SQLite Tables (`DexterDatabaseHelper.kt`):**
-  - Primary: `finance_transactions` (`L582`)
-  - Companion Sub-Table: `finance_accounts` (`L573`)
+  - Primary: `finance_transactions` (`L707`)
+  - Companion Sub-Table: `finance_accounts` (`L698`)
 - **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 4`, `L197`, including `SubTableSpec("finance_accounts")`)
 - **Repository:** `app/src/main/java/com/aistudio/dexter/data/repository/FinanceRepository.kt`, `DexterRepository.kt`
 - **UI Screens:** `FinanceActivity.kt`, `FinanceScreen.kt` (reactive via `dataRevision`)

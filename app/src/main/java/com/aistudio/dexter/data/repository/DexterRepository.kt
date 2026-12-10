@@ -3,9 +3,9 @@ package com.aistudio.dexter.data.repository
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import com.aistudio.dexter.data.db.DexterDatabaseHelper
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import com.aistudio.dexter.data.model.*
 import com.aistudio.dexter.engine.Needle3Engine
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -140,7 +140,7 @@ class DexterRepository(val context: Context) {
         return alarm.id
     }
 
-    fun listAlarms(limit: Int = 20): List<AlarmItem> = alarms.listAlarms(limit)
+    fun listAlarms(limit: Int = 50): List<AlarmItem> = alarms.listAlarms(limit)
 
     fun cancelAlarms(actorType: String = "USER"): Int {
         val count = alarms.cancelAlarms(actorType)
@@ -226,28 +226,27 @@ class DexterRepository(val context: Context) {
         val list = mutableListOf<ProjectItem>()
         val db = dbHelper.readableDatabase
         val cursor: Cursor = db.rawQuery(
-            "SELECT id, name, description, deadline, status, color_hex, progress_percent, task_count FROM projects ORDER BY id DESC",
+            """
+            SELECT p.id, p.name, p.description, p.deadline, p.status, p.color_hex, p.progress_percent, p.task_count,
+                   COUNT(m.id) AS milestone_total, COALESCE(SUM(m.is_completed), 0) AS milestone_done
+            FROM projects p
+            LEFT JOIN project_milestones m ON m.project_id = p.id
+            GROUP BY p.id
+            ORDER BY p.id DESC
+            """.trimIndent(),
             null
         )
         cursor.use {
             while (it.moveToNext()) {
-                val pId = it.getLong(0)
-                // calculate actual progress if milestones exist
-                var prog = it.getInt(6)
-                var count = it.getInt(7)
-                val mCursor = db.rawQuery("SELECT COUNT(*), SUM(is_completed) FROM project_milestones WHERE project_id = $pId", null)
-                mCursor.use { mc ->
-                    if (mc.moveToFirst() && mc.getInt(0) > 0) {
-                        count = mc.getInt(0)
-                        val comp = mc.getInt(1)
-                        prog = ((comp.toFloat() / count) * 100).toInt()
-                    }
-                }
+                val milestoneTotal = it.getInt(8)
+                val count = if (milestoneTotal > 0) milestoneTotal else it.getInt(7)
+                val prog = if (milestoneTotal > 0) ((it.getInt(9).toFloat() / milestoneTotal) * 100).toInt() else it.getInt(6)
+                val pName = it.getString(1) ?: ""
                 list.add(
                     ProjectItem(
-                        id = pId,
-                        name = it.getString(1) ?: "",
-                        title = it.getString(1) ?: "",
+                        id = it.getLong(0),
+                        name = pName,
+                        title = pName,
                         description = it.getString(2) ?: "",
                         deadline = it.getString(3) ?: "",
                         status = it.getString(4) ?: "ACTIVE",
@@ -464,28 +463,6 @@ class DexterRepository(val context: Context) {
     }
 
     // Segment 6: Alarms & Timed Reminders
-    fun listAlarms(): List<AlarmItem> {
-        val list = mutableListOf<AlarmItem>()
-        val db = dbHelper.readableDatabase
-        val cursor = db.rawQuery("SELECT id, alarm_time, label, repeat_days, is_enabled, vibrate, created_at FROM alarms ORDER BY alarm_time ASC", null)
-        cursor.use {
-            while (it.moveToNext()) {
-                list.add(
-                    AlarmItem(
-                        id = it.getLong(0),
-                        alarmTime = it.getLong(1),
-                        label = it.getString(2) ?: "",
-                        repeatDays = it.getString(3) ?: "Daily",
-                        isEnabled = it.getInt(4) == 1,
-                        vibrate = it.getInt(5) == 1,
-                        createdAt = it.getLong(6)
-                    )
-                )
-            }
-        }
-        return list
-    }
-
     fun createAlarm(alarmTime: Long, label: String, repeatDays: String = "Mon, Wed, Fri", vibrate: Boolean = true, requestId: String = ""): Long {
         val values = ContentValues().apply {
             put("alarm_time", alarmTime)
@@ -2090,7 +2067,9 @@ class DexterRepository(val context: Context) {
     fun getDailyBriefing(): DailyBriefing {
         val pendingCount = tasks.getTaskCounts().pending
         val balance = finance.getNetBalance()
+        val todaySpent = finance.summarizeExpenses().first
         val alarmsCount = alarms.listAlarms().count { it.isEnabled }
+        val nextAlarm = alarms.queryPendingAlarms(1).firstOrNull()
         val dateString = java.text.SimpleDateFormat("EEEE, MMMM d", java.util.Locale.getDefault()).format(java.util.Date())
 
         val greeting = when (Calendar.getInstance().get(Calendar.HOUR_OF_DAY)) {
@@ -2114,7 +2093,10 @@ class DexterRepository(val context: Context) {
             activeAlarmsCount = alarmsCount,
             netBalancePaise = balance,
             topPriorityTask = topPriority,
-            topTaskTitle = topPriority
+            topTaskTitle = topPriority,
+            nextAlarmTime = nextAlarm?.alarmTime,
+            nextAlarmLabel = nextAlarm?.label,
+            todaySpentMinor = todaySpent
         )
     }
 

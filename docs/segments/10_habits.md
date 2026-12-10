@@ -3,8 +3,8 @@
 ## Locations
 - **Original Design Doc:** [dexter_database_wellbeing_v1.md](../../dexter/architecture_docs/dexter_database_wellbeing_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L183-L192)
-- **SQLite Table (`DexterDatabaseHelper.kt`):** `wellbeing_habits` (`L302`)
-- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 10`, `L364`)
+- **SQLite Table (`DexterDatabaseHelper.kt`):** `wellbeing_habits` (`L417`)
+- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 10`, `L366`)
 - **Repository:** `DexterRepository.kt`
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 10`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
 

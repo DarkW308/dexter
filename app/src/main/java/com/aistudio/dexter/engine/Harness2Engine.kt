@@ -225,9 +225,9 @@ class Harness2Engine(
         if (compoundParts.size >= 2) {
             val subIntents = compoundParts.map { part -> part to DexterIntentRouter.parse(part) }
             if (subIntents.all { (_, p) -> !p.isNegationOrClarification && p.intent != "UNKNOWN" && p.intent != "EMPTY" }) {
-                for ((_, parsed) in subIntents) {
+                subIntents.forEachIndexed { idx, (_, parsed) ->
                     val params = parsed.parameters.toMutableMap()
-                    if (requestId.isNotBlank()) params["request_id"] = requestId
+                    if (requestId.isNotBlank()) params["request_id"] = "${requestId}_$idx"
                     actions.add(
                         ProposedAction(
                             intent = parsed.intent,
@@ -522,7 +522,7 @@ class Harness2Engine(
             "NEGATION_SAFETY", "SYNTHESIZE_REPLY", "GENERAL", "CONVERSATIONAL_REASONING"
         )
 
-        val activeRules = try { repository.listRules() } catch (_: Exception) { emptyList() }
+        val activeRules = try { repository.listRules() } catch (_: Throwable) { emptyList() }
         for (action in plan.actions) {
             val normalizedIntent = DexterContractValidator.normalizeIntent(action.intent)
             if (normalizedIntent in passthroughIntents) {
@@ -905,7 +905,7 @@ class Harness2Engine(
                 todaySpentMinor = briefing.todaySpentMinor,
                 recentInteractions = emptyList()
             )
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             HarnessContext(0, null, 0, 0L, emptyList())
         }
     }
@@ -920,7 +920,7 @@ class Harness2Engine(
                 actorType = "HARNESS2_SYSTEM"
             )
             Log.d(TAG, "Harness² continual experience recorded for '$rawInput'")
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "Experience logging notice: ${e.message}")
         }
     }

@@ -545,7 +545,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     if (briefing.nextAlarmLabel != null && briefing.nextAlarmTime != null) {
-                        val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(briefing.nextAlarmTime * 1000))
+                        val timeStr = SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(briefing.nextAlarmTime))
                         binding.nextAlarmText.text = "⏰ $timeStr – ${briefing.nextAlarmLabel}"
                     } else {
                         binding.nextAlarmText.text = "⏰ Next: No upcoming alarms"

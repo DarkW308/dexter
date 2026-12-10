@@ -83,23 +83,6 @@ class LayaEngine private constructor(private val context: Context?) {
 
         try {
             val modelFile = getModelFile()
-            if (!modelFile.exists() && context != null) {
-                try {
-                    val assetList = context.assets.list(MODEL_SUBDIR) ?: emptyArray()
-                    if (assetList.contains(MODEL_FILENAME)) {
-                        modelFile.parentFile?.mkdirs()
-                        context.assets.open("$MODEL_SUBDIR/$MODEL_FILENAME").use { input ->
-                            java.io.FileOutputStream(modelFile).use { output ->
-                                input.copyTo(output)
-                            }
-                        }
-                        Log.i(TAG, "Unpacked bundled default Laya ONNX model from APK assets (${modelFile.length() / (1024 * 1024)} MB)")
-                    }
-                } catch (e: Exception) {
-                    Log.d(TAG, "Notice reading assets: ${e.message}")
-                }
-            }
-
             if (!isValidModelFile(modelFile)) {
                 lastInitError = if (!modelFile.exists()) {
                     "Model missing at ${modelFile.absolutePath}"

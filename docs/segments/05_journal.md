@@ -3,7 +3,9 @@
 ## Locations
 - **Original Design Doc:** [dexter_database_journal_v1.md](../../dexter/architecture_docs/dexter_database_journal_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L118-L127)
-- **SQLite Table (`DexterDatabaseHelper.kt`):** `journal_entries` (`L599`)
+- **SQLite Tables (`DexterDatabaseHelper.kt`):**
+  - Primary: `journal_entries` (`L724`)
+  - FTS5 Index: `journal_fts` (`L614`, synced via `journal_ai`, `journal_ad`, `journal_au`)
 - **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 5`, `L232`)
 - **Repository:** `app/src/main/java/com/aistudio/dexter/data/repository/JournalRepository.kt`, `DexterRepository.kt`
 - **UI Screens:** `JournalActivity.kt`, `JournalScreen.kt` (reactive via `dataRevision`)

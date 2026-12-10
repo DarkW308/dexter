@@ -25,6 +25,15 @@ class DexterAlarmReceiver : BroadcastReceiver() {
         const val EXTRA_ALARM_LABEL = "extra_alarm_label"
         const val CHANNEL_ALARM_ID = "dexter_alarms_channel"
 
+        @Volatile
+        internal var testAlarmScheduler: ((alarmId: Long, label: String, triggerMillis: Long) -> Unit)? = null
+
+        @Volatile
+        internal var testAlarmCanceller: ((alarmId: Long) -> Unit)? = null
+
+        @Volatile
+        internal var testBootAlarmsProvider: ((Context) -> List<com.aistudio.dexter.data.model.AlarmItem>)? = null
+
         /**
          * Schedules an exact battery-safe alarm using setExactAndAllowWhileIdle for Doze compatibility.
          */
@@ -32,10 +41,11 @@ class DexterAlarmReceiver : BroadcastReceiver() {
             context: Context,
             alarmId: Long,
             label: String,
-            triggerEpochSeconds: Long
+            triggerMillis: Long
         ) {
+            val triggerMs = triggerMillis
+            testAlarmScheduler?.invoke(alarmId, label, triggerMs)
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
-            val triggerMs = triggerEpochSeconds * 1000L
 
             val intent = Intent(context, DexterAlarmReceiver::class.java).apply {
                 action = ACTION_ALARM_TRIGGER
@@ -85,7 +95,7 @@ class DexterAlarmReceiver : BroadcastReceiver() {
                         pendingIntent
                     )
                 }
-                Log.i(TAG, "Scheduled exact alarm #$alarmId '$label' for $triggerEpochSeconds")
+                Log.i(TAG, "Scheduled exact alarm #$alarmId '$label' for $triggerMs")
             } catch (e: SecurityException) {
                 Log.e(TAG, "Exact alarm permission missing, fallback to setAndAllowWhileIdle", e)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -105,6 +115,7 @@ class DexterAlarmReceiver : BroadcastReceiver() {
         }
 
         fun cancelExactAlarm(context: Context, alarmId: Long) {
+            testAlarmCanceller?.invoke(alarmId)
             val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
             val intent = Intent(context, DexterAlarmReceiver::class.java).apply {
                 action = ACTION_ALARM_TRIGGER
@@ -130,8 +141,10 @@ class DexterAlarmReceiver : BroadcastReceiver() {
         if (intent.action == Intent.ACTION_BOOT_COMPLETED) {
             Log.i(TAG, "Device booted: Rescheduling active pending alarms...")
             try {
-                val repository = com.aistudio.dexter.data.repository.DexterRepository(context)
-                val pending = repository.listAlarms()
+                val alarms = testBootAlarmsProvider?.invoke(context)
+                    ?: com.aistudio.dexter.data.repository.DexterRepository(context).listAlarms()
+                val nowMs = System.currentTimeMillis()
+                val pending = alarms.filter { it.isEnabled && it.alarmTime > nowMs }
                 for (alarm in pending) {
                     scheduleExactAlarm(context, alarm.id, alarm.label, alarm.alarmTime)
                 }

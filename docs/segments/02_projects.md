@@ -4,8 +4,8 @@
 - **Original Design Doc:** [dexter_database_goals_projects_v1.md](../../dexter/architecture_docs/dexter_database_goals_projects_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L80-L91)
 - **SQLite Tables (`DexterDatabaseHelper.kt`):**
-  - Primary: `projects` (`L142`)
-  - Companion Sub-Table: `project_milestones` (`L159`, `ON DELETE CASCADE`)
+  - Primary: `projects` (`L257`)
+  - Companion Sub-Table: `project_milestones` (`L274`, `ON DELETE CASCADE`)
 - **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 2`, `L138`)
 - **Repository:** `DexterRepository.kt`
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 2`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
@@ -19,4 +19,4 @@
 - **Aliases:** Primary `project, projects, roadmap`; Sub-table `milestone, milestones`.
 
 ## Summary
-Segment 2 organizes multi-step initiatives and milestone checklists, bridging atomic tasks (`Segment 1`) and long-term goals (`Segment 3`) with `SubTableSpec` milestone routing and deadline backfill.
+Segment 2 organizes multi-step initiatives and milestone checklists, bridging atomic tasks (`Segment 1`) and long-term goals (`Segment 3`) with `SubTableSpec` milestone routing, single-query `LEFT JOIN` milestone progress loading in `DexterRepository.listProjects()`, `"_m$idx"` `request_id` idempotency, and deadline backfill.

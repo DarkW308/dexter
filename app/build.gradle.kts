@@ -60,7 +60,8 @@ android {
             signingConfig = if (ksFile.exists()) signingConfigs.getByName("debugConfig") else signingConfigs.getByName("debug")
         }
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             val ksFile = file("${rootDir}/debug.keystore")
             signingConfig = if (ksFile.exists()) signingConfigs.getByName("release") else signingConfigs.getByName("debug")
             proguardFiles(
@@ -108,9 +109,10 @@ dependencies {
     implementation(libs.androidx.compose.material3)
     implementation(libs.kotlinx.coroutines.android)
     implementation(libs.okhttp)
-    implementation(libs.kotlinx.serialization.json)
     implementation(libs.onnxruntime.android)
     implementation(libs.smollm)
+    implementation(libs.sqlcipher.android)
+    implementation(libs.androidx.sqlite)
     testImplementation(libs.junit)
     testImplementation("org.json:json:20240303")
 }

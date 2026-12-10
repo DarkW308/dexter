@@ -3,9 +3,9 @@ package com.aistudio.dexter.data.backup
 import android.content.ContentValues
 import android.content.Context
 import android.database.Cursor
-import android.database.sqlite.SQLiteDatabase
 import android.util.Log
 import com.aistudio.dexter.data.db.DexterDatabaseHelper
+import net.zetetic.database.sqlcipher.SQLiteDatabase
 import com.aistudio.dexter.data.preferences.UserPreferencesRepository
 import org.json.JSONArray
 import org.json.JSONObject

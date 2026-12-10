@@ -6,11 +6,11 @@ import android.database.Cursor
 import com.aistudio.dexter.data.db.DexterDatabaseHelper
 import com.aistudio.dexter.data.model.AlarmItem
 
-class AlarmRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper) {
+open class AlarmRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper) {
 
     constructor(context: Context) : this(DexterDatabaseHelper.getInstance(context))
 
-    fun createAlarm(alarmTime: Long, label: String, repeatDays: String = "", requestId: String = ""): AlarmItem {
+    open fun createAlarm(alarmTime: Long, label: String, repeatDays: String = "", requestId: String = ""): AlarmItem {
         val now = System.currentTimeMillis()
         val values = ContentValues().apply {
             put("alarm_time", alarmTime)
@@ -55,18 +55,18 @@ class AlarmRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper)
         return list
     }
 
-    fun cancelAlarms(actorType: String = "USER"): Int {
+    open fun cancelAlarms(actorType: String = "USER"): Int {
         val values = ContentValues().apply {
             put("is_enabled", 0)
         }
         return dbHelper.updateWhereWithUndo("alarms", 6, values, "is_enabled = 1", null)
     }
 
-    fun listAlarms(limit: Int = 50): List<AlarmItem> {
+    open fun listAlarms(limit: Int = 50): List<AlarmItem> {
         val list = mutableListOf<AlarmItem>()
         val db = readableDb
         val cursor = db.rawQuery(
-            "SELECT id, alarm_time, label, repeat_days, is_enabled, created_at FROM alarms ORDER BY is_enabled DESC, alarm_time ASC LIMIT ?",
+            "SELECT id, alarm_time, label, repeat_days, is_enabled, vibrate, created_at FROM alarms ORDER BY is_enabled DESC, alarm_time ASC LIMIT ?",
             arrayOf(limit.toString())
         )
         cursor.use {
@@ -75,10 +75,11 @@ class AlarmRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper)
                     AlarmItem(
                         id = it.getLong(0),
                         alarmTime = it.getLong(1),
-                        label = it.getString(2) ?: "Alarm",
-                        repeatDays = it.getString(3) ?: "",
+                        label = it.getString(2) ?: "",
+                        repeatDays = it.getString(3) ?: "Daily",
                         isEnabled = it.getInt(4) == 1,
-                        createdAt = it.getLong(5)
+                        vibrate = it.getInt(5) == 1,
+                        createdAt = it.getLong(6)
                     )
                 )
             }

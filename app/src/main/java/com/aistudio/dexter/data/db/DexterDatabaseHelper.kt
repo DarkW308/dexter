@@ -1,17 +1,109 @@
 package com.aistudio.dexter.data.db
 
 import android.content.Context
-import android.database.sqlite.SQLiteDatabase
-import android.database.sqlite.SQLiteOpenHelper
 import android.util.Log
+import net.zetetic.database.sqlcipher.SQLiteDatabase
+import net.zetetic.database.sqlcipher.SQLiteOpenHelper
+import java.io.File
+import java.io.FileInputStream
 
-class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DATABASE_NAME, null, DATABASE_VERSION) {
+class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(
+    context,
+    DATABASE_NAME,
+    prepareKeyAndMigrateIfNeeded(context),
+    null,
+    DATABASE_VERSION,
+    0,
+    null,
+    null,
+    true
+) {
 
     companion object {
         const val DATABASE_NAME = "dexter.db"
         const val DATABASE_VERSION = 6
         const val UNDO_WINDOW_MS = 120_000L
         private const val TAG = "DexterDatabaseHelper"
+        private val SQLITE_PLAINTEXT_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+        private val migrationLock = Any()
+
+        fun hasPlaintextSqliteHeader(file: File): Boolean {
+            if (!file.exists() || !file.isFile || file.length() < SQLITE_PLAINTEXT_HEADER.size) return false
+            return try {
+                val header = ByteArray(SQLITE_PLAINTEXT_HEADER.size)
+                FileInputStream(file).use { it.read(header) == SQLITE_PLAINTEXT_HEADER.size } &&
+                    header.contentEquals(SQLITE_PLAINTEXT_HEADER)
+            } catch (_: Exception) {
+                false
+            }
+        }
+
+        private fun prepareKeyAndMigrateIfNeeded(context: Context): ByteArray {
+            val ks = com.aistudio.dexter.data.security.DexterKeyStoreManager.getInstance(context)
+            // Skip KeyStore and migration when native libsqlcipher.so is absent (host JVM unit tests).
+            if (!ks.initializeSqlCipher()) return ByteArray(0)
+            val hexKey = ks.getOrCreateHexPassphrase()
+            val keyBytes = hexKey.toByteArray(Charsets.UTF_8)
+            migratePlaintextToSqlCipherIfNeeded(context, hexKey, keyBytes)
+            return keyBytes
+        }
+
+        /**
+         * Safely upgrades an existing unencrypted SQLite dexter.db to SQLCipher AES-256 once
+         * via `sqlcipher_export`, keeping a rollback backup until the encrypted file is verified.
+         */
+        fun migratePlaintextToSqlCipherIfNeeded(context: Context, hexKey: String, keyBytes: ByteArray) {
+            synchronized(migrationLock) {
+                val dbFile = try { context.getDatabasePath(DATABASE_NAME) } catch (_: Throwable) { null } ?: return
+                if (!hasPlaintextSqliteHeader(dbFile)) return
+                val parent = dbFile.parentFile ?: return
+                val tmpFile = File(parent, "${dbFile.name}.sqlcipher.tmp")
+                val bakFile = File(parent, "${dbFile.name}.plain.bak")
+                tmpFile.delete()
+                bakFile.delete()
+                val plainDb = SQLiteDatabase.openDatabase(
+                    dbFile.absolutePath, ByteArray(0), null, SQLiteDatabase.OPEN_READWRITE, null, null
+                )
+                try {
+                    plainDb.rawQuery("PRAGMA wal_checkpoint(TRUNCATE);", null as Array<String>?)?.close()
+                    val oldVer = plainDb.version
+                    val escapedTmp = tmpFile.absolutePath.replace("'", "''")
+                    plainDb.rawExecSQL("ATTACH DATABASE '$escapedTmp' AS encrypted KEY '$hexKey';")
+                    plainDb.rawQuery("SELECT sqlcipher_export('encrypted');", null as Array<String>?)?.close()
+                    if (oldVer > 0) {
+                        plainDb.rawExecSQL("PRAGMA encrypted.user_version = $oldVer;")
+                    }
+                    plainDb.rawExecSQL("DETACH DATABASE encrypted;")
+                } finally {
+                    plainDb.close()
+                }
+                val verifyDb = SQLiteDatabase.openDatabase(
+                    tmpFile.absolutePath, keyBytes, null, SQLiteDatabase.OPEN_READONLY, null, null
+                )
+                try {
+                    verifyDb.rawQuery("SELECT count(*) FROM sqlite_master;", null as Array<String>?)?.use { it.moveToFirst() }
+                } finally {
+                    verifyDb.close()
+                }
+                if (hasPlaintextSqliteHeader(tmpFile)) {
+                    tmpFile.delete()
+                    throw IllegalStateException("SQLCipher migration verification failed: output remains plaintext")
+                }
+                if (!dbFile.renameTo(bakFile)) {
+                    tmpFile.delete()
+                    throw IllegalStateException("Failed backing up plaintext dexter.db before encrypted swap")
+                }
+                File("${dbFile.absolutePath}-wal").delete()
+                File("${dbFile.absolutePath}-shm").delete()
+                File("${dbFile.absolutePath}-journal").delete()
+                if (!tmpFile.renameTo(dbFile)) {
+                    bakFile.renameTo(dbFile)
+                    throw IllegalStateException("Failed promoting encrypted dexter.db into place")
+                }
+                bakFile.delete()
+                Log.i(TAG, "Migrated existing plaintext dexter.db to SQLCipher AES-256.")
+            }
+        }
         fun startOfLocalDayMillis(nowMs: Long = System.currentTimeMillis()): Long {
             val cal = java.util.Calendar.getInstance()
             cal.timeInMillis = nowMs
@@ -131,15 +223,9 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
         db.setForeignKeyConstraintsEnabled(true)
         db.enableWriteAheadLogging()
         try {
-            // Initialize hardware-backed KeyStore passphrase
-            keyStoreManager.initializeSqlCipher()
-            val passphrase = keyStoreManager.getOrCreateDatabasePassphrase()
-            if (passphrase.isNotEmpty()) {
-                Log.d(TAG, "Hardware-backed AES-256 database passphrase verified from Android KeyStore.")
-            }
-            // PRAGMAs that return rows must be executed via rawQuery to avoid Android SQLite crashes
-            db.rawQuery("PRAGMA synchronous = NORMAL;", null)?.close()
-            db.rawQuery("PRAGMA busy_timeout = 3000;", null)?.close()
+            // PRAGMAs that return rows must be executed via rawQuery to avoid SQLite crashes
+            db.rawQuery("PRAGMA synchronous = NORMAL;", null as Array<String>?)?.close()
+            db.rawQuery("PRAGMA busy_timeout = 3000;", null as Array<String>?)?.close()
         } catch (e: Exception) {
             Log.w(TAG, "Notice setting PRAGMAs: ${e.message}")
         }
@@ -1393,7 +1479,7 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
             }
             db.insert("voice_debug_log", null, cv)
             db.execSQL("DELETE FROM voice_debug_log WHERE id NOT IN (SELECT id FROM voice_debug_log ORDER BY id DESC LIMIT 100)")
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "Notice logging voice_debug_log: ${e.message}")
         }
     }
@@ -1403,7 +1489,7 @@ class DexterDatabaseHelper(val context: Context) : SQLiteOpenHelper(context, DAT
             writableDatabase.execSQL(
                 "UPDATE voice_debug_log SET is_flagged = 1 WHERE id = (SELECT MAX(id) FROM voice_debug_log)"
             )
-        } catch (e: Exception) {
+        } catch (e: Throwable) {
             Log.w(TAG, "Notice flagging voice_debug_log: ${e.message}")
         }
     }

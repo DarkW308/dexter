@@ -4,10 +4,10 @@
 - **Original Design Doc:** [dexter_database_wellbeing_v1.md](../../dexter/architecture_docs/dexter_database_wellbeing_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L168-L180)
 - **SQLite Tables (`DexterDatabaseHelper.kt`):**
-  - Primary: `wellbeing_mood` (`L289`)
-  - Sub-Table 1: `wellbeing_hydration` (`L264`)
-  - Sub-Table 2: `wellbeing_sleep` (`L272`)
-- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 9`, `L323`, with `SubTableSpec` for `wellbeing_hydration` and `wellbeing_sleep`)
+  - Primary: `wellbeing_mood` (`L404`)
+  - Sub-Table 1: `wellbeing_hydration` (`L379`)
+  - Sub-Table 2: `wellbeing_sleep` (`L387`)
+- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 9`, `L325`, with `SubTableSpec` for `wellbeing_hydration` and `wellbeing_sleep`)
 - **Repository:** `DexterRepository.kt` (`getAllSegments()` sums `wellbeing_hydration + wellbeing_sleep + wellbeing_mood`)
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 9`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
 

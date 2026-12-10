@@ -3,7 +3,7 @@
 ## Locations
 - **Original Design Doc:** [dexter_database_goals_projects_v1.md](../../dexter/architecture_docs/dexter_database_goals_projects_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L94-L103)
-- **SQLite Table (`DexterDatabaseHelper.kt`):** `goals` (`L171`)
+- **SQLite Table (`DexterDatabaseHelper.kt`):** `goals` (`L286`)
 - **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 3`, `L174`)
 - **Repository:** `DexterRepository.kt`
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 3`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)

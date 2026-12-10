@@ -1,200 +1,59 @@
-# Dexter Android App — Feature Specification v1
+# Dexter Android App — Feature Specification
 
-**Status:** FINALIZED for MVP  
-**Target:** Android 8+ (API 26+), Vivo V11 (MediaTek Helio P60, 6 GB RAM)  
-**Core Identity:** A voice-first, fully offline personal operating system.  
-**Primary Interface:** Voice ("Hey Dexter" / tap-to-talk)  
-**Secondary Interface:** Minimal on-screen dashboard  
+**Status:** Active Production Codebase (`DATABASE_VERSION = 6`, Wave 1 Verified)  
+**Platform:** Android 5.0+ (`minSdk = 21`, `targetSdk = 34`, `compileSdk = 35`) · Hardware floor: Vivo V11 (Helio P60, 6 GB RAM)  
+**Core Identity:** Voice-first, 100% offline 16-segment personal operating system.
 
 ---
 
-## 1. Core Voice Engine
+## 1. Voice Input, Output & Harness² Routing
 
-### 1.1 — Voice Input
+### 1.1 Voice Input & Text Fallback
+- **Active Interaction Mode**: Foreground tap-to-talk via `MainActivity` (`VoiceOrbView` / `VoiceOrbFab` -> `VoiceInteractionDialog` -> `DexterSpeechManager`) plus direct text command bar and sample chips (`spent 45 on travel`, `add task Review design`, `remind me at 5 PM`, `daily briefing`, `summarize expenses`).
+- **STT Path**: Android `SpeechRecognizer` using BCP-47 `Locale.getDefault().toLanguageTag()`, with automatic fallback to `RecognizerIntent.ACTION_RECOGNIZE_SPEECH` system dialog and typed command entry.
+- **Wake-Word Status**: Background wake-word engine (`DexterAudioEngine` / `DexterVoiceService` / `OnnxWakeWordDetector`) is implemented and paused by default (`cardAlexaMode = View.GONE`) while foreground tap-to-talk reliability is prioritized.
+- **TTS Output**: Android `TextToSpeech` with barge-in (`stopSpeaking()` before starting recognition).
 
-| Attribute | Specification |
-| :--- | :--- |
-| **Trigger** | **Hands-Free "Hey Dexter" (Alexa Mode - Primary MVP)**, or Volume-Down Double-Press, or Tap Voice Orb |
-| **STT Engine** | Android native `SpeechRecognizer` (primary) + bundled `whisper.cpp` `tiny.en` (offline fallback) |
-| **Data Entry** | **100% Natural Language**: User never types or knows SQL or code. Dexter's NLU auto-maps speech to DB entries. |
-| **Recording** | Streaming `AudioRecord` with energy-threshold VAD. Auto-stops on silence. No fixed cutoff. |
-| **Barge-in** | Dexter's TTS stops immediately when user speaks |
-| **Hallucination Filter** | Strips: "thank you", "thanks for watching", "please subscribe", "you" from Whisper output |
-| **Wake-word prefix** | "Hey Dexter", "Dexter", "OK Dexter" are stripped before intent routing |
-
-### 1.2 — Voice Output
-
-| Attribute | Specification |
-| :--- | :--- |
-| **TTS Engine** | Android native `TextToSpeech` API |
-| **Voice** | Default system TTS voice (en-IN preferred, configurable) |
-| **Latency** | < 100ms first audio from response text |
-| **Concurrency** | TTS runs on a daemon thread, never blocks main thread |
-
-### 1.3 — Intent Routing (Two-Tier)
-
-**Tier 1 — Deterministic Fast-Path (~1–5 ms)**  
-Kotlin regex + keyword maps for high-frequency common commands:
-- "list tasks", "pending tasks", "show reminders", "daily briefing", "stop", "cancel", etc.
-- Negation safety: "don't complete task 4", "do not mark that done".
-
-**Tier 2 — Needle 3 Neural Engine (~1.3s warm)**  
-- Triggered when Tier 1 returns no match.
-- HTTP POST to `http://127.0.0.1:8081/complete` with user text + tool schema.
-- Returns structured JSON: `{intent, parameters, confidence}`.
-- Confidence < 0.30 → clarification request, no action.
-- All parameter extraction done in Kotlin — model never invents IDs.
+### 1.2 Multi-Tier `Harness2Engine` (`Propose -> Probe -> Compose`)
+1. **Working Memory (`DexterWorkingMemory`)**:
+   - `pendingSlotState` (60s TTL) merges follow-up slot answers (e.g., `"set an alarm"` -> `"7 am"`).
+   - `lastActiveEntity` (3-min TTL) resolves pronouns (`"it"`, `"that"`, `"that one"`, `"this one"`).
+   - `recentTurns` (4-turn ring buffer) supplies conversational continuity.
+2. **Tier 1 — Deterministic Router (`DexterIntentRouter`)**: Splits explicit compound utterances (`splitCompoundCommand`), applies multilingual parsers (English, Chinese Hanzi, Russian Cyrillic, Hindi/Hinglish), and triggers `MISSING_SLOT` / `NEGATION_SAFETY`.
+3. **Tier 2 — Opt-In `LayaEngine` (ModernBERT INT8 ONNX)**: Runs 5-tensor ONNX inference only when explicitly enabled and valid `.onnx` weights exist on disk (`hasPhysicalModel()`).
+4. **Tier 2.5 — `Needle3Engine` (`libneedle3.so` + `.cact`)**: Localhost daemon (`127.0.0.1:8081` via `org.json` `NeedleHttpClient`) using tools generated from `DexterCapabilityMatrix.generateNeedleToolsJson()`, including uniform `MATRIX_COUNT` / `MATRIX_LIST` / `MATRIX_SEARCH` / `MATRIX_UPDATE` / `MATRIX_DELETE`.
+5. **Tier 3 — `Gemma3Engine` (`SmolLM` GGUF) + `DexterRagRetriever`**: Runs schema extraction (`SCHEMA_MAX_TOKENS = 48`) or streams `Gemma 3 270M` / `Qwen 2.5` GGUF answers grounded in a `<= 800`-char scoped RAG packet (`system_rules`, `is_core_memory` knowledge docs, live metrics, and top-3 domain rows).
+6. **Guardrails & Undo**: `DexterContractValidator` blocks hallucinated primary IDs on creation, enforces bounds (`amount <= 1,000,000`), and requires confirmation on destructive actions. Mutations support deterministic `request_id` deduplication (with `"_${idx}"` / `"_m$idx"` suffixes for compound commands and milestones) and 2-minute `undo_log` rollback (`UNDO_WINDOW_MS = 120_000L`).
 
 ---
 
-## 2. Task Management
+## 2. Implemented 16-Segment Capabilities (`DexterCapabilityMatrix`)
 
-### 2.1 — Create Task
-- **Voice:** "Create a task to buy milk", "Add fix the leak to my tasks", "Task: call the dentist"
-- **Output:** Spoken confirmation + task appears instantly in Task Feed.
-- **Priority:** NORMAL by default. User can specify: "urgent task", "low priority task".
-- **Fields stored:** `title`, `priority`, `created_at`, `status=PENDING`.
+All 16 segments share Matrix `COUNT`, `LIST`, and `SEARCH`, with full `CREATE`, `UPDATE`, and `DELETE` on Segments `1`–`13` and `15`:
 
-### 2.2 — List Pending Tasks
-- **Voice:** "What are my pending tasks?", "Show my unfinished tasks", "What do I need to do?"
-- **Output:** Spoken count + top 5 tasks by priority. Full list on screen.
-- **Screen:** Task Feed shows all PENDING tasks, sorted by priority then creation date.
-
-### 2.3 — Complete Task
-- **Voice:** "Complete task 3", "Mark task 'Buy milk' done", "Finish task 4"
-- **Safety:** Dexter always confirms: *"Mark 'Buy milk' complete. Confirm?"*
-- **Output:** `updated_at` + `archived_at` set. Task moves to Completed section.
-
-### 2.4 — Complete All Tasks
-- **Voice:** "Mark all tasks complete", "Complete everything"
-- **Safety:** Confirms with count: *"Mark all 7 pending tasks complete. Confirm?"*
-
-### 2.5 — Cancel Task
-- **Voice:** "Cancel task 4", "Remove the dentist task"
-- **Safety:** Confirms before setting `archived_at`.
-
-### 2.6 — List Completed Tasks
-- **Voice:** "Show completed tasks", "What have I finished?"
-- **Output:** Last 10 completed tasks, spoken summary of count.
+| # | Segment | Dedicated / Hub UI | Core Capabilities |
+|---:|---|---|---|
+| 1 | `tasks` | `TasksActivity` (`TaskManagerScreen`) | Create, prioritize (`CRITICAL`..`SOMEDAY`), complete/cancel, `tasks_fts` search, `task_occurrences` sync |
+| 2 | `projects` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Projects + cascading `project_milestones`, deadlines, single-query `LEFT JOIN` progress tracking |
+| 3 | `goals` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Quantitative targets (`target_amount`, `current_amount`, `metric_unit`), progress %, lifecycle filters |
+| 4 | `finance` | `FinanceActivity` (`FinanceScreen`) | Integer paise `finance_transactions` (`DEBIT`/`CREDIT`) + `finance_accounts`, today/month totals |
+| 5 | `journal` | `JournalActivity` (`JournalScreen`) | Voice/text diary (`journal_entries`), mood/category tags, `journal_fts` full-text search |
+| 6 | `alarms` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Millisecond `DexterAlarmReceiver` exact alarms, `+24h` past rollover, `BOOT_COMPLETED` restore, active cancellation |
+| 7 | `schedule` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Bounded daily blocks (`start_time`, `end_time`, category, location) |
+| 8 | `people` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Offline personal CRM (`relationship_people`) + cascading `relationship_interactions` |
+| 9 | `health` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Sub-table routed mood (`wellbeing_mood`), hydration ml (`wellbeing_hydration`), and sleep (`wellbeing_sleep`) |
+| 10 | `habits` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Build/quit habits (`wellbeing_habits`), streak counts, midnight completion rollover |
+| 11 | `knowledge` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Vault facts & credentials (`knowledge_documents`), `knowledge_fts`, `is_core_memory` RAG cache |
+| 12 | `intake` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Raw capture inbox (`capture_events`) + check-in schedules (`intake_schedules`) |
+| 13 | `attention` | `SegmentDetailActivity` (`SegmentDetailScreen`) | Prioritized cross-domain alerts (`attention_events`), acknowledge & snooze |
+| 14 | `briefing` | `MainActivity` / `MorningBriefingScreen` / `SegmentDetailActivity` | Live `DailyBriefing` (`todaySpentMinor`, `nextAlarmLabel`, ms `nextAlarmTime`) + read-only `briefing_runs` |
+| 15 | `rules` | `SegmentDetailActivity` (`SegmentDetailScreen`) | `Strict`/`Warn` policies (`system_rules`) synced into RAG via `rulesRevision` |
+| 16 | `audit` | `SegmentDetailActivity` / `VoiceLabActivity` | Append-only `audit` ledger, `SYSTEM_DIAGNOSTIC_STATUS` RAM/battery check, 100-row `voice_debug_log`, 2-min `undo_log` |
 
 ---
 
-## 3. Reminders & Alarms
+## 3. Data Security, Backup & Diagnostics
 
-### 3.1 — Set Reminder
-- **Voice:** "Remind me to call mom at 5 PM", "Set an alarm for 7 AM", "Remind me in 30 minutes to take medicine"
-- **Time parsing:** Absolute (`2 PM`, `14:30`) and relative (`in 30 minutes`, `in 2 hours`).
-- **Storage:** `alarms` table with epoch `alarm_time`, `label`, `enabled=1`.
-- **Delivery:** `AlarmManager.setExactAndAllowWhileIdle()` → `DexterAlarmReceiver` → heads-up notification + TTS voice alert + vibration.
-
-### 3.2 — List Reminders
-- **Voice:** "What reminders do I have?", "Show my alarms"
-- **Output:** All `enabled=1` alarms, sorted by `alarm_time`. Spoken count + nearest alarm time.
-
-### 3.3 — Cancel Reminders
-- **Voice:** "Cancel all reminders", "Turn off my alarms"
-- **Safety:** Confirms count before setting `enabled=0` on all active alarms.
-
----
-
-## 4. Finance
-
-### 4.1 — Log Expense
-- **Voice:** "Spent 350 on lunch", "Paid 1,200 for electricity", "I spent 500 bucks on groceries"
-- **Amount parsing:** Handles "bucks", "rupees", "₹", "thousand", "k" (e.g., "5k" = 5000).
-- **Storage:** `finance_transactions` table: `amount_minor` (paise, integer), `description`, `type=DEBIT`, `account_id=1` (Main Wallet default), `category_id`.
-- **Output:** *"Logged ₹350 for lunch."*
-
-### 4.2 — Summarize Expenses
-- **Voice:** "How much did I spend?", "What are my total expenses?", "Show me today's spending"
-- **Output:** Total spend today + total this month. Spoken + displayed on Finance screen.
-- **Calculation:** `SUM(amount_minor) WHERE type=DEBIT` — computed from transactions, never from a stored total field.
-
----
-
-## 5. Journal & Notes
-
-### 5.1 — Log Note
-- **Voice:** "Take a note: meeting rescheduled to Monday", "Save this: project deadline pushed to Friday", "Journal entry: had a great day"
-- **Storage:** `journal_entries` table: `content`, `source=VOICE`, `created_at`.
-- **Output:** *"Note saved."*
-
-### 5.2 — List Notes
-- **Voice:** "Show my notes", "What did I journal today?", "Read my recent notes"
-- **Output:** Last 5 entries, displayed on Journal screen. Spoken: count + most recent entry content (truncated to 100 chars).
-
----
-
-## 6. Goals
-
-### 6.1 — Create Goal
-- **Voice:** "Set a goal to read 12 books this year", "My goal is to run a half marathon", "Create goal: learn Python"
-- **Storage:** `goals` table: `name`, `goal_type=OUTCOME`, `priority=NORMAL`, `status=ACTIVE`.
-- **Output:** *"Goal 'Read 12 books' created."*
-
-### 6.2 — List Goals
-- **Voice:** "Show my goals", "What are my goals?"
-- **Output:** All `ACTIVE` goals. Spoken count + names. Full list on Goals screen.
-
----
-
-## 7. Projects
-
-### 7.1 — Create Project
-- **Voice:** "Create a project called Home Automation", "Start project: website redesign"
-- **Storage:** `projects` table: `name`, `status=PLANNED`, `priority=NORMAL`.
-
-### 7.2 — List Projects
-- **Voice:** "Show my projects", "What projects are active?"
-- **Output:** All non-archived projects. Spoken count.
-
----
-
-## 8. Daily Briefing
-
-### 8.1 — Morning Briefing
-- **Voice:** "Daily briefing", "What do I need to know today?", "Give me my morning summary"
-- **Auto-trigger:** Optionally at a user-set morning time (e.g., 7:30 AM via AlarmManager).
-- **Content synthesized:**
-  1. Count and top priority pending tasks.
-  2. Reminders due today.
-  3. Most recent journal note.
-  4. Total expenses this month.
-  5. Active goals count.
-- **Storage:** `briefing_runs` table records every briefing: `type=MORNING`, `summary` text, `created_at`.
-- **Output:** Spoken full briefing (30–60 seconds) + summary card on Home screen.
-
----
-
-## 9. System & Audit
-
-### 9.1 — Voice Turn Logging
-- Every voice turn (regardless of success) is logged to `system_events`:
-  - `event_type = VOICE_TURN`
-  - `payload = {text, intent, confidence, result}`
-  - `occurred_at = epoch`
-
-### 9.2 — Action Audit
-- Every database write (CREATE, UPDATE, DELETE) is logged to `audit_logs`:
-  - `table_name`, `record_id`, `action`, `old_value_json`, `new_value_json`, `occurred_at`.
-
-### 9.3 — Service Status
-- A persistent foreground notification shows Dexter service state:
-  - 🟢 Listening  
-  - 🔵 Processing  
-  - 🔴 Needle offline (degraded, Tier 1 only)
-
----
-
-## 10. Phase 2 Features (Out of MVP Scope)
-
-| Feature | Reason Deferred |
-| :--- | :--- |
-| Wake-word detection ("Hey Dexter") | Requires DSP-level always-on audio — high battery impact without proper tuning |
-| Relationships / Personal CRM | Needs phonetic contact matching + integration with Android ContactsContract |
-| Wellbeing tracking | Sensor APIs + Health Connect integration — separate module |
-| Documents / RAG search | SQLite FTS5 ready in schema, needs document ingestion pipeline UI |
-| Recurring task series | `task_series` table exists, scheduling engine needs dedicated cron module |
-| Multi-language STT | Hindi/Urdu Whisper models need separate download + storage |
-| Cloud backup | Privacy-first design — local backup only in v1 |
-| Android widget | Jetpack Glance widget for task count + next alarm |
+- **Encrypted On-Device Vault**: `dexter.db` is encrypted via `net.zetetic:sqlcipher-android:4.9.0` with a hardware-backed KeyStore 256-bit passphrase (`DexterKeyStoreManager`) and atomic one-time `sqlcipher_export` migration from legacy plaintext installs.
+- **No Cloud Backup**: `android:allowBackup="false"` in `AndroidManifest.xml`; user-controlled JSON export/import and selective domain purge live in `ProfileActivity` via `DexterBackupManager`.
+- **Voice Lab (`VoiceLabActivity` / `VoiceLabScreen`)**: Inspects per-turn `VoicePipelineTrace` (`tierHistory`, extracted slots, latency, `🐞 Flag` trace capture).

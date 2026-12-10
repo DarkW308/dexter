@@ -159,7 +159,7 @@ class DexterActionExecutor(
                 val newAlarmTime = System.currentTimeMillis() + (minutes * 60 * 1000L)
                 val alarmId = repository.createAlarm(newAlarmTime, "Snoozed Alarm ($minutes mins)", requestId = reqId)
                 context?.let { ctx ->
-                    com.aistudio.dexter.receiver.DexterAlarmReceiver.scheduleExactAlarm(ctx, alarmId, "Snoozed Reminder", newAlarmTime / 1000L)
+                    com.aistudio.dexter.receiver.DexterAlarmReceiver.scheduleExactAlarm(ctx, alarmId, "Snoozed Reminder", newAlarmTime)
                 }
                 ActionResult(
                     success = true,
@@ -494,7 +494,11 @@ class DexterActionExecutor(
 
             // 13. CANCEL_ALARMS
             "CANCEL_ALARMS" -> {
+                val activeIds = alarmRepo.listAlarms().filter { it.isEnabled }.map { it.id }
                 val count = alarmRepo.cancelAlarms(actorType = action.actorType)
+                context?.let { ctx ->
+                    activeIds.forEach { com.aistudio.dexter.receiver.DexterAlarmReceiver.cancelExactAlarm(ctx, it) }
+                }
                 ActionResult(
                     success = true,
                     intent = "CANCEL_ALARMS",
@@ -566,10 +570,11 @@ class DexterActionExecutor(
                 val milestones = action.parameters["milestones"] as? List<*>
                 val addedMilestones = mutableListOf<String>()
                 if (milestones != null) {
-                    for (m in milestones) {
+                    milestones.forEachIndexed { idx, m ->
                         val mStr = m?.toString()?.trim()
                         if (!mStr.isNullOrBlank()) {
-                            repository.createMilestone(proj.id, mStr, requestId = reqId)
+                            val mReqId = if (reqId.isNotBlank()) "${reqId}_m$idx" else ""
+                            repository.createMilestone(proj.id, mStr, requestId = mReqId)
                             addedMilestones.add(mStr)
                         }
                     }
@@ -826,6 +831,9 @@ class DexterActionExecutor(
                     repeatDays = repeatDays,
                     requestId = reqId
                 )
+                context?.let { ctx ->
+                    com.aistudio.dexter.receiver.DexterAlarmReceiver.scheduleExactAlarm(ctx, alarm.id, alarm.label, alarm.alarmTime)
+                }
 
                 val sdf = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault())
                 val timeStr = sdf.format(java.util.Date(alarmTimeMs))

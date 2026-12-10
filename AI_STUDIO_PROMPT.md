@@ -1,5 +1,8 @@
 # Google AI Studio — Dexter Android MVP Master Prompt Pack
 
+> [!NOTE] Historical Artifact
+> This file preserves the original early MVP generation prompts (pre-Jetpack Compose hybrid UI, pre-16-segment `DexterCapabilityMatrix`, pre-SQLCipher). For the current live codebase architecture and build rules, see [README.md](README.md), [AGENTS.md](AGENTS.md), and [DEXTER_APP_RULES.md](DEXTER_APP_RULES.md).
+
 This document contains the exact prompts and workflow to generate the complete Dexter Android MVP using **Google AI Studio** (using Gemini 1.5 Pro / Gemini 2.0 Flash with maximum context window).
 
 ---

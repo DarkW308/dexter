@@ -2577,7 +2577,7 @@ private fun AlarmsRemindersView(
 
                                         val repeat = if (offsetMin < 0) "Daily" else "Once"
                                         val alarmId = repository.createAlarm(targetMillis, label, repeat, vibrate = true)
-                                        DexterAlarmReceiver.scheduleExactAlarm(context, alarmId, label, targetMillis / 1000L)
+                                        DexterAlarmReceiver.scheduleExactAlarm(context, alarmId, label, targetMillis)
                                         Toast.makeText(context, "Alarm set: $label", Toast.LENGTH_SHORT).show()
                                         onRefresh()
                                     }
@@ -2826,8 +2826,8 @@ private fun AlarmsRemindersView(
                                     onCheckedChange = { checked ->
                                         repository.toggleAlarm(alarm.id, checked)
                                         if (checked) {
-                                            val triggerSec = computeNextTriggerMillis(alarm.alarmTime) / 1000L
-                                            DexterAlarmReceiver.scheduleExactAlarm(context, alarm.id, alarm.label, triggerSec)
+                                            val triggerMs = computeNextTriggerMillis(alarm.alarmTime)
+                                            DexterAlarmReceiver.scheduleExactAlarm(context, alarm.id, alarm.label, triggerMs)
                                             Toast.makeText(context, "Alarm enabled: ${alarm.label}", Toast.LENGTH_SHORT).show()
                                         } else {
                                             DexterAlarmReceiver.cancelExactAlarm(context, alarm.id)
@@ -3159,13 +3159,13 @@ private fun AlarmsRemindersView(
                         val finalLabel = label.ifBlank { "Alarm" }
                         if (editing != null) {
                             repository.updateAlarm(editing.id, alarmMillis, finalLabel, repeatDays, vibrate)
-                            val triggerSec = computeNextTriggerMillis(alarmMillis) / 1000L
-                            DexterAlarmReceiver.scheduleExactAlarm(context, editing.id, finalLabel, triggerSec)
+                            val triggerMs = computeNextTriggerMillis(alarmMillis)
+                            DexterAlarmReceiver.scheduleExactAlarm(context, editing.id, finalLabel, triggerMs)
                             Toast.makeText(context, "Alarm updated", Toast.LENGTH_SHORT).show()
                         } else {
                             val id = repository.createAlarm(alarmMillis, finalLabel, repeatDays, vibrate)
-                            val triggerSec = computeNextTriggerMillis(alarmMillis) / 1000L
-                            DexterAlarmReceiver.scheduleExactAlarm(context, id, finalLabel, triggerSec)
+                            val triggerMs = computeNextTriggerMillis(alarmMillis)
+                            DexterAlarmReceiver.scheduleExactAlarm(context, id, finalLabel, triggerMs)
                             Toast.makeText(context, "Alarm set for ${alarmTime.formattedString}", Toast.LENGTH_SHORT).show()
                         }
                         showSetAlarmSheet = false

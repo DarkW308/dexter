@@ -4,11 +4,12 @@ import android.content.Context
 import android.util.Log
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import kotlinx.serialization.json.*
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
 class NeedleHttpClient(
@@ -19,10 +20,6 @@ class NeedleHttpClient(
     companion object {
         private const val TAG = "NeedleHttpClient"
         private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-        private val jsonParser = Json {
-            ignoreUnknownKeys = true
-            isLenient = true
-        }
 
         /**
          * Parses BOTH legacy Dexter envelope JSON and real `needle3` ELF binary JSON:
@@ -32,35 +29,43 @@ class NeedleHttpClient(
             return try {
                 val startIdx = jsonStr.indexOf('{')
                 val cleaned = if (startIdx >= 0) jsonStr.substring(startIdx) else jsonStr
-                val element = jsonParser.parseToJsonElement(cleaned).jsonObject
+                val element = JSONObject(cleaned)
                 val map = mutableMapOf<String, Any?>()
 
-                element["request_id"]?.jsonPrimitive?.contentOrNull?.let { map["request_id"] = it }
-                element["confidence"]?.jsonPrimitive?.doubleOrNull?.let { map["confidence"] = it }
-                element["needs_clarification"]?.jsonPrimitive?.booleanOrNull?.let { map["needs_clarification"] = it }
-                element["clarification_prompt"]?.jsonPrimitive?.contentOrNull?.let { map["clarification_prompt"] = it }
-                element["text"]?.jsonPrimitive?.contentOrNull?.let { map["text"] = it }
+                if (element.has("request_id") && !element.isNull("request_id")) map["request_id"] = element.optString("request_id")
+                if (element.has("confidence") && !element.isNull("confidence")) {
+                    val c = element.optDouble("confidence", Double.NaN)
+                    if (!c.isNaN()) map["confidence"] = c
+                }
+                if (element.has("needs_clarification") && !element.isNull("needs_clarification")) {
+                    map["needs_clarification"] = element.optBoolean("needs_clarification")
+                }
+                if (element.has("clarification_prompt") && !element.isNull("clarification_prompt")) {
+                    map["clarification_prompt"] = element.optString("clarification_prompt")
+                }
+                if (element.has("text") && !element.isNull("text")) map["text"] = element.optString("text")
 
                 // Legacy nested "action" schema
-                element["action"]?.jsonObject?.let { actionObj ->
+                element.optJSONObject("action")?.let { actionObj ->
                     map["action"] = parseActionObject(actionObj)
                 }
 
                 // Real `needle3` ELF binary "function_calls" array schema
                 if (map["action"] == null) {
-                    val fnCalls = element["function_calls"]?.jsonArray
-                    val firstCall = fnCalls?.firstOrNull()?.jsonObject
+                    val fnCalls = element.optJSONArray("function_calls")
+                    val firstCall = if (fnCalls != null && fnCalls.length() > 0) fnCalls.optJSONObject(0) else null
                     if (firstCall != null) {
-                        val fnName = firstCall["name"]?.jsonPrimitive?.contentOrNull
-                            ?: firstCall["function"]?.jsonObject?.get("name")?.jsonPrimitive?.contentOrNull
-                        val rawArgs = firstCall["arguments"]?.jsonObject
-                            ?: firstCall["function"]?.jsonObject?.get("arguments")?.jsonObject
-                        if (!fnName.isNullOrBlank()) {
+                        val nestedFn = firstCall.optJSONObject("function")
+                        val fnName = firstCall.optString("name", "").ifBlank { nestedFn?.optString("name", "") ?: "" }
+                        val rawArgs = firstCall.optJSONObject("arguments") ?: nestedFn?.optJSONObject("arguments")
+                        if (fnName.isNotBlank()) {
                             val normalizedIntent = DexterContractValidator.normalizeIntent(fnName)
                             val paramsMap = mutableMapOf<String, Any?>()
-                            rawArgs?.let { argsObj ->
-                                for ((k, v) in argsObj) {
-                                    paramsMap[k] = extractJsonPrimitiveValue(v)
+                            if (rawArgs != null) {
+                                val keys = rawArgs.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    paramsMap[k] = extractJsonPrimitiveValue(rawArgs.opt(k))
                                 }
                             }
                             map["action"] = mapOf(
@@ -83,27 +88,33 @@ class NeedleHttpClient(
             }
         }
 
-        private fun parseActionObject(actionObj: JsonObject): Map<String, Any?> {
+        private fun parseActionObject(actionObj: JSONObject): Map<String, Any?> {
             val actionMap = mutableMapOf<String, Any?>()
-            actionObj["intent"]?.jsonPrimitive?.contentOrNull?.let { actionMap["intent"] = it }
-            actionObj["actor_type"]?.jsonPrimitive?.contentOrNull?.let { actionMap["actor_type"] = it }
-            actionObj["confirmed"]?.jsonPrimitive?.booleanOrNull?.let { actionMap["confirmed"] = it }
-            actionObj["parameters"]?.jsonObject?.let { paramsObj ->
+            if (actionObj.has("intent") && !actionObj.isNull("intent")) actionMap["intent"] = actionObj.optString("intent")
+            if (actionObj.has("actor_type") && !actionObj.isNull("actor_type")) actionMap["actor_type"] = actionObj.optString("actor_type")
+            if (actionObj.has("confirmed") && !actionObj.isNull("confirmed")) actionMap["confirmed"] = actionObj.optBoolean("confirmed")
+            actionObj.optJSONObject("parameters")?.let { paramsObj ->
                 val paramsMap = mutableMapOf<String, Any?>()
-                for ((k, v) in paramsObj) {
-                    paramsMap[k] = extractJsonPrimitiveValue(v)
+                val keys = paramsObj.keys()
+                while (keys.hasNext()) {
+                    val k = keys.next()
+                    paramsMap[k] = extractJsonPrimitiveValue(paramsObj.opt(k))
                 }
                 actionMap["parameters"] = paramsMap
             }
             return actionMap
         }
 
-        private fun extractJsonPrimitiveValue(v: JsonElement): Any {
-            return when {
-                v is JsonPrimitive && v.isString -> v.content
-                v is JsonPrimitive && v.longOrNull != null -> v.long
-                v is JsonPrimitive && v.doubleOrNull != null -> v.double
-                v is JsonPrimitive && v.booleanOrNull != null -> v.boolean
+        private fun extractJsonPrimitiveValue(v: Any?): Any {
+            return when (v) {
+                null, JSONObject.NULL -> "null"
+                is String -> v
+                is Int -> v.toLong()
+                is Long -> v
+                is Float -> v.toDouble()
+                is Double -> v
+                is Boolean -> v
+                is JSONArray, is JSONObject -> v.toString()
                 else -> v.toString()
             }
         }
@@ -197,9 +208,7 @@ class NeedleHttpClient(
                 .build()
             httpClient.newCall(resetRequest).execute().close()
 
-            val payload = buildJsonObject {
-                put("input", text)
-            }.toString()
+            val payload = JSONObject().put("input", text).toString()
 
             val completeRequest = Request.Builder()
                 .url("$baseUrl/complete")

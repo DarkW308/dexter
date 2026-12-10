@@ -11,7 +11,7 @@ import com.aistudio.dexter.data.model.TaskItem
 import com.aistudio.dexter.data.model.TaskStatus
 import com.aistudio.dexter.engine.Needle3Engine
 
-class TaskRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper), TaskDataSource {
+open class TaskRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper), TaskDataSource {
 
     constructor(context: Context) : this(DexterDatabaseHelper.getInstance(context))
 
@@ -29,7 +29,7 @@ class TaskRepository(dbHelper: DexterDatabaseHelper) : BaseRepository(dbHelper),
         return null
     }
 
-    override fun createTask(
+    open override fun createTask(
         title: String,
         priority: Priority,
         projectId: Long?,

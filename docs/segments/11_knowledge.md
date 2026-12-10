@@ -4,9 +4,9 @@
 - **Original Design Doc:** [dexter_database_documents_rag_v1.md](../../dexter/architecture_docs/dexter_database_documents_rag_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L195-L204)
 - **SQLite Tables (`DexterDatabaseHelper.kt`):**
-  - Primary: `knowledge_documents` (`L321`)
-  - FTS5 Index: `knowledge_fts` (`L487`, synced via `knowledge_ai`, `knowledge_ad`, `knowledge_au`)
-- **Capability Matrix & RAG:** `DexterCapabilityMatrix.kt` (`segmentId = 11`, `L385`), `DexterRagRetriever.kt`
+  - Primary: `knowledge_documents` (`L436`)
+  - FTS5 Index: `knowledge_fts` (`L595`, synced via `knowledge_ai`, `knowledge_ad`, `knowledge_au`)
+- **Capability Matrix & RAG:** `DexterCapabilityMatrix.kt` (`segmentId = 11`, `L387`), `DexterRagRetriever.kt`
 - **Repository:** `DexterRepository.kt` (`listDocuments(categoryFilter = "CORE_MEMORY")`)
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 11`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
 

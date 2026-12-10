@@ -328,7 +328,7 @@ class DexterVoiceService : Service() {
                                 this@DexterVoiceService,
                                 snoozeId,
                                 "Follow-up Wake Check",
-                                newTime / 1000L
+                                newTime
                             )
                         }
                         audioEngine?.speak(prompt) {

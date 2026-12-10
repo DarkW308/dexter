@@ -3,8 +3,8 @@
 ## Locations
 - **Original Design Doc:** [dexter_database_logging_audit_v1.md](../../dexter/architecture_docs/dexter_database_logging_audit_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L245-L254)
-- **SQLite Table (`DexterDatabaseHelper.kt`):** `system_rules` (`L393`)
-- **Capability Matrix & RAG:** `DexterCapabilityMatrix.kt` (`segmentId = 15`, `L479`), `DexterRagRetriever.kt`
+- **SQLite Table (`DexterDatabaseHelper.kt`):** `system_rules` (`L508`)
+- **Capability Matrix & RAG:** `DexterCapabilityMatrix.kt` (`segmentId = 15`, `L481`), `DexterRagRetriever.kt`
 - **Repository:** `DexterRepository.kt` (`listRules()`, `createRule()`, `toggleRule()`, `deleteRule()`, `notifyRulesChanged()`)
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 15`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
 

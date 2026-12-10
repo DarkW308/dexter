@@ -3,8 +3,8 @@
 ## Locations
 - **Original Design Doc:** [dexter_database_notifications_alarms_briefings_v1.md](../../dexter/architecture_docs/dexter_database_notifications_alarms_briefings_v1.md)
 - **Consolidated Report Section:** [DEXTER_16_SEGMENT_DATABASE_REPORT.md](../../DEXTER_16_SEGMENT_DATABASE_REPORT.md#L130-L139)
-- **SQLite Table (`DexterDatabaseHelper.kt`):** `alarms` (`L205`)
-- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 6`, `L250`)
+- **SQLite Table (`DexterDatabaseHelper.kt`):** `alarms` (`L320`)
+- **Capability Matrix:** `DexterCapabilityMatrix.kt` (`segmentId = 6`, `L252`)
 - **Repository & OS Receiver:** `AlarmRepository.kt`, `DexterAlarmReceiver.kt`
 - **UI Screens:** `SegmentDetailActivity.kt` (`EXTRA_SEGMENT_NUMBER = 6`), `SegmentDetailScreen.kt` (reactive via `dataRevision`)
 
@@ -16,4 +16,4 @@
 - **Working Memory Integration:** `"set an alarm"` saves a 60s `pendingSlotState` so `"7 am"` merges into a valid `CREATE_ALARM`; `Harness2Engine.probe()` advances past timestamps forward `+24h`.
 
 ## Summary
-Segment 6 schedules real OS alarms with strict `alarm_time > 0` validation, multi-turn pending-slot completion, and confirmation safeguards for bulk cancellation.
+Segment 6 schedules real millisecond OS alarms (`triggerMillis: Long`), restores active future alarms on `BOOT_COMPLETED`, cancels active `AlarmManager` intents before disabling on `CANCEL_ALARMS`, and preserves multi-turn pending-slot completion.

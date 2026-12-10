@@ -43,7 +43,7 @@ Every Dexter screen and modal MUST enforce structural separation between chrome,
 
 1. **Zero Unconstrained Overlap (`RelativeLayout` / `Box` Centering Ban)**:
    - Never use `android:layout_centerInParent="true"` or Compose `Alignment.Center` for variable-height content alongside `alignParentTop` / `alignParentBottom` chrome.
-   - Modals (`dialog_voice_interaction.xml`, `VoiceInteractionModal.kt`) MUST use a 3-tier vertical flex column (`topBar` -> `weight(1f)` vertical `ScrollView` / `verticalScroll` -> pinned `bottomContainer`).
+   - Modals (`dialog_voice_interaction.xml`, `VoiceInteractionDialog.kt`) MUST use a 3-tier vertical flex column (`topBar` -> `weight(1f)` vertical `ScrollView` / `verticalScroll` -> pinned `bottomContainer`).
    - Pinned `bottomNavBar` + floating Voice Orb FAB (`MainActivity`) MUST reserve explicit bottom clearance (`ScrollView` `layout_above` or matching padding >= FAB + Nav height) so scrolled cards are never hidden or partially overlaid by the orb.
 2. **Multiline Message Cards**:
    - Decorative left accent stripes inside horizontal card wrappers must fill dynamic content height cleanly (nested vertically expanding container or Compose `IntrinsicSize.Min`), never hardcoded to `36dp`.

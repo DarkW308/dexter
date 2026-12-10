@@ -1,405 +1,75 @@
-# Dexter Android App — UI/UX Specification v1
+# Dexter Android App — UI/UX & Navigation Specification
 
-**Status:** FINALIZED for MVP  
-**Design System:** Material You (Material 3) — Dark Theme  
-**Platform:** Android 8+ (API 26+)  
-**Target Device:** Vivo V11 (6.41" FHD+ display, 1080×2340, 402 PPI)
-
----
-
-## 1. Design Principles
-
-1. **Voice is the UI.** Every screen is secondary to the voice orb. If the user is looking at the screen, something went wrong with voice.
-2. **Calm, not busy.** Never more than 3 pieces of information visible simultaneously without scrolling.
-3. **Dark and focused.** Eyes-open use at night is common. The UI must not strain the eyes.
-4. **Instant feedback.** Every user action gets a visual or audio response within 100 ms.
-5. **No hidden gestures.** Every action is visible. No swipe-to-reveal, no hidden menus.
+**Status:** Active Codebase Specification (`DESIGN.md` Obsidian Graphite System)  
+**Design Tokens:** [DESIGN.md](DESIGN.md) · [Color.kt](app/src/main/java/com/aistudio/dexter/ui/theme/Color.kt) · [Type.kt](app/src/main/java/com/aistudio/dexter/ui/theme/Type.kt)  
+**Platform:** Android 5.0+ (`minSdk = 21`) with ViewBinding + Jetpack Compose Material 3 Dark Theme
 
 ---
 
-## 2. Color System
+## 1. Visual Tokens (Obsidian Graphite Dark)
 
-| Token | Value | Use |
-| :--- | :--- | :--- |
-| `background` | `#1A1A2E` | All screen backgrounds |
-| `surface` | `#252540` | Cards, bottom nav, dialogs |
-| `surface_variant` | `#2E2E50` | Input fields, secondary cards |
-| `primary` | `#4FC3F7` | Electric blue — Voice Orb, active states, CTAs |
-| `primary_glow` | `#00E5FF` | Voice Orb active animation glow |
-| `on_primary` | `#000000` | Text on primary buttons |
-| `on_background` | `#FFFFFF` | Primary text |
-| `on_surface` | `#E0E0E0` | Secondary text, card content |
-| `on_surface_variant` | `#9E9E9E` | Timestamps, subtitles, hints |
-| `error` | `#CF6679` | Destructive actions, CRITICAL priority bar |
-| `warning` | `#FFAB40` | HIGH priority bar, warnings |
-| `success` | `#69F0AE` | Completed states, positive confirmations |
-| `priority_critical` | `#FF1744` | CRITICAL task bar |
-| `priority_high` | `#FF6D00` | HIGH task bar |
-| `priority_normal` | `#4FC3F7` | NORMAL task bar |
-| `priority_low` | `#546E7A` | LOW/SOMEDAY task bar |
+| Role | Token (`Color.kt` / `DESIGN.md`) | Hex | Usage |
+|---|---|---|---|
+| Canvas | `AppleCanvas` / `dexter_background` | `#0C0F14` | Root Activity & Scaffold background |
+| Card Surface | `AppleCardBackground` / `dexter_surface` | `#141923` | Grouped cards, briefing card, bottom bar |
+| Elevated Surface | `AppleElevatedSurface` / `dexter_surface_variant` | `#1C2331` | Dialogs, sheets, input bars, chips |
+| Hairline Divider | `AppleHairline` / `dexter_hairline` | `#2B3548` | Crisp `1dp` table & card dividers |
+| Primary Accent | `AppleAccentBlue` / `dexter_primary` | `#2F80ED` | Primary CTAs, Voice Orb core, active chips |
+| Secondary Glow | `AppleAccentCyan` / `dexter_primary_glow` | `#56CCF2` | Listening halo & telemetry accents |
+| Primary Ink | `AppleLabelPrimary` | `#F5F7FA` | Headlines, values, primary copy |
+| Secondary Ink | `AppleLabelSecondary` | `#9BA6BC` | Subtitles, metadata, timestamps |
+| Success | `AppleSuccess` | `#27AE60` | Live indicators, credits, completed habits |
+| Warning | `AppleWarning` | `#F2994A` | Pending states, high priority alerts |
+| Error / Urgent | `AppleError` | `#EB5757` | Destructive confirms, debits, critical priority |
 
 ---
 
-## 3. Typography
+## 2. Activity & Screen Navigation Map
 
-| Style | Font | Size | Weight | Use |
-| :--- | :--- | :--- | :--- | :--- |
-| `headline_large` | Roboto | 32 sp | Bold | Screen titles |
-| `headline_medium` | Roboto | 24 sp | SemiBold | Card section headers |
-| `title_medium` | Roboto | 18 sp | Medium | Task/alarm titles |
-| `body_large` | Roboto | 16 sp | Regular | Card body text, TTS transcript |
-| `body_medium` | Roboto | 14 sp | Regular | Subtitles, descriptions |
-| `label_small` | Roboto Mono | 11 sp | Regular | Timestamps, status chips |
-
----
-
-## 4. Screen Architecture
+Dexter uses multi-Activity navigation launched from `MainActivity` and `SegmentsActivity` (no monolithic Compose `NavHost`):
 
 ```
-┌─────────────────────────────────────────────┐
-│                                             │
-│  HOME SCREEN                                │
-│  (Voice Orb + Today's Briefing Card)        │
-│                                             │
-├──────┬──────────┬──────────┬────────────────┤
-│ Home │  Tasks   │ Finance  │ Journal │ More │
-└──────┴──────────┴──────────┴────────────────┘
-```
-
-**5 primary screens:**
-
-1. **Home** — Voice Orb + Briefing summary card
-2. **Tasks** — Full task management (Pending / Completed tabs)
-3. **Finance** — Expenses log + monthly summary
-4. **Journal** — Notes log + voice capture shortcut
-5. **More** — Goals, Projects, Alarms, Settings
-
----
-
-## 5. Screen Specifications
-
----
-
-### Screen 1 — Home (Voice Control Hub)
-
-**Primary purpose:** Activate voice input. See today's status at a glance.
-
-![Home Screen](C:\Users\darkw\.gemini\antigravity\brain\644487f3-1d56-4da5-a57b-525a61871211\dexter_home_screen_1791865293499.jpg)
-
-**Layout:**
-```
-┌─────────────────────────────────┐
-│  DEXTER                 🟢 Live │  ← App name + service status chip
-├─────────────────────────────────┤
-│                                 │
-│                                 │
-│         ╭───────────╮           │
-│        ╱     ●●●     ╲          │  ← Voice Orb (200dp diameter)
-│       │    ● ● ● ●    │         │    Idle: slow blue pulse
-│        ╲     ●●●     ╱          │    Listening: fast cyan wave rings
-│         ╰───────────╯           │    Processing: rotating arc
-│                                 │    Speaking: bouncing bars
-│          Tap to speak           │  ← Hint label (hidden while active)
-│                                 │
-├─────────────────────────────────┤
-│  🌅 Today's Briefing            │  ← Briefing summary card (surface)
-│  3 tasks pending · 1 reminder   │    Tap → full briefing screen
-│  at 5 PM · ₹850 spent today    │
-│  ──────────────────────────     │
-│  📋 Next: Call the doctor       │  ← Next highest priority task
-│  ⏰ 5:00 PM – Call mom          │  ← Next alarm
-└─────────────────────────────────┘
-```
-
-**Voice Orb States:**
-
-| State | Animation | Ring Color | Description |
-| :--- | :--- | :--- | :--- |
-| `IDLE` | Slow gentle pulse (2s cycle) | `#4FC3F7` 30% opacity | Waiting for tap |
-| `LISTENING` | Fast concentric expanding rings | `#00E5FF` | Mic is recording |
-| `PROCESSING` | Rotating arc/spinner | `#4FC3F7` | Needle processing |
-| `SPEAKING` | Vertical amplitude bars bouncing | `#69F0AE` | TTS playing |
-| `ERROR` | Single red flash pulse | `#CF6679` | Action failed or unclear |
-
-**Interactions:**
-- Tap orb → opens Voice Input overlay (fullscreen modal).
-- Long-press orb → immediate start recording (skip animation intro).
-- Pull down briefing card → expands to full Daily Briefing screen.
-
----
-
-### Screen 2 — Voice Input Overlay (Fullscreen Modal)
-
-**Triggered by:** Tap on Voice Orb.
-
-![Voice Listening State](C:\Users\darkw\.gemini\antigravity\brain\644487f3-1d56-4da5-a57b-525a61871211\dexter_voice_active_state_1791865340507.jpg)
-
-**Layout:**
-```
-┌─────────────────────────────────┐
-│ ✕                          ||||  │  ← Close button + audio level bars
-│                                 │
-│                                 │
-│         ╭─────────────╮         │
-│        ╱  ·  ·  ·  ·   ╲        │  ← Enlarged orb with wave rings
-│       │  · · · · · · ·  │       │    Active listening animation
-│        ╲  ·  ·  ·  ·   ╱        │
-│         ╰─────────────╯         │
-│                                 │
-│   "Remind me to call mom at..." │  ← Live transcript (italic white)
-│                                 │
-│          Listening...           │  ← State label in cyan
-│                                 │
-│ ╭─────────────────────────────╮ │
-│ │           Cancel            │ │  ← Full-width cancel button
-│ ╰─────────────────────────────╯ │
-└─────────────────────────────────┘
-```
-
-**State transitions:**
-- After speech stops → auto-transitions to `PROCESSING` state (spinner on orb).
-- After processing → transitions to `SPEAKING` state (green bars on orb) + response text shown.
-- On confirmation needed → shows Confirm/Cancel dialog over overlay.
-- On `Cancel` or ✕ → closes overlay, orb returns to `IDLE`.
-
-**Confirmation Dialog (inline, not separate screen):**
-```
-┌─────────────────────────────────────┐
-│  ⚡ Confirm Action                   │
-│                                     │
-│  Set reminder "Call mom" at 5:00 PM │
-│                                     │
-│  [ Cancel ]          [ Confirm ]    │
-└─────────────────────────────────────┘
+MainActivity (activity_main.xml + Compose VoiceOrbFab)
+├── Voice Orb / FAB / Mic button ──> VoiceInteractionDialog (dialog_voice_interaction.xml)
+│                                    └── System Voice fallback (RecognizerIntent)
+├── Status Chip (top right)        ──> ModelManagerDialog (Needle 3, Gemma/Qwen GGUF, Laya weights)
+├── Profile Avatar                 ──> ProfileActivity (ProfileScreen)
+├── Briefing Card                  ──> SegmentDetailActivity (Segment 14 / MorningBriefingScreen)
+├── Overflow / Menu                ──> VoiceLabActivity (VoiceLabScreen), Segment 15/16 shortcuts
+└── Bottom Navigation Bar:
+    ├── Home     ──> MainActivity refresh
+    ├── Tasks    ──> TasksActivity (TaskManagerScreen)
+    ├── Finance  ──> FinanceActivity (FinanceScreen)
+    └── Segments ──> SegmentsActivity (activity_segments.xml + SegmentsAdapter)
+                     ├── Segment 1  ──> TasksActivity (TaskManagerScreen)
+                     ├── Segment 4  ──> FinanceActivity (FinanceScreen)
+                     ├── Segment 5  ──> JournalActivity (JournalScreen)
+                     └── Segments 2,3,6..16 ──> SegmentDetailActivity (SegmentDetailScreen)
 ```
 
 ---
 
-### Screen 3 — Tasks
+## 3. Primary Screen Responsibilities
 
-![Tasks Screen](C:\Users\darkw\.gemini\antigravity\brain\644487f3-1d56-4da5-a57b-525a61871211\dexter_tasks_screen_1791865317974.jpg)
+### 3.1 `MainActivity` (Voice Control Hub & Live Dashboard)
+- **Top chrome**: App brand title, Model Manager `statusChip` (`Live` / `Tier 2` / `Tier 1`), and user `ProfileAvatar` button (`UserPreferencesRepository`).
+- **Voice hub**: Custom Canvas `VoiceOrbView`, floating Compose `VoiceOrbFab`, inline command input (`inputHomeCommand` + `btnHomeSend`), and quick sample chips (`spent 45 on travel`, `add task Review design`, `remind me at 5 PM`, `daily briefing`, `summarize expenses`). Background `cardAlexaMode` remains hidden (`View.GONE`).
+- **Live Briefing card**: Calls `DexterRepository.getDailyBriefing()` to render `pendingTasksCount`, active alarm summary + millisecond-formatted `nextAlarmLabel` / `nextAlarmTime`, today's `todaySpentMinor` (₹), and top priority task (`topTaskTitle`); tapping opens Segment 14.
 
-**Layout:**
-```
-┌─────────────────────────────────┐
-│ ← Tasks                    ⚙️  │
-├─────────────────────────────────┤
-│ [Pending (5)] [Completed]       │  ← Filter chips
-├─────────────────────────────────┤
-│ ▌  HIGH         Buy fresh milk  │  ← Priority bar left (red)
-│    3h ago                    ○  │  ← Circle checkbox tap = complete
-├─────────────────────────────────┤
-│ ▌  NORMAL      Call the doctor  │  ← Orange bar
-│    Yesterday                 ○  │
-├─────────────────────────────────┤
-│ ▌  NORMAL  Fix the leak in...   │  ← Card truncates at 1 line
-│    2 days ago                ○  │
-└─────────────────────────────────┘
-                              [+]   ← FAB for manual task add (secondary)
-```
+### 3.2 `VoiceInteractionDialog`
+- 3-tier scrollable overlay (`dialog_voice_interaction.xml`) displaying live `partialTranscript`, recognized text, `Harness2Engine` tier status, inline destructive confirmation prompt, and a 2-minute Snackbar/Undo hook (`DexterDatabaseHelper.rollbackLastAction()`).
 
-**Interactions:**
-- Tap checkbox → shows confirmation snackbar: *"Complete 'Buy fresh milk'? [UNDO]"*
-- Long-press task card → shows action sheet: Complete / Cancel / Edit Priority
-- Tap `[+]` FAB → opens text input sheet (secondary to voice)
-- Pull to refresh → re-queries DB
+### 3.3 Dedicated & 16-Segment Compose Screens
+- **`TasksActivity` -> `TaskManagerScreen`** (backed by `TaskManagerViewModel`): Pending/Completed task views, priority indicators (`CRITICAL`..`SOMEDAY`), completion toggle, and creation.
+- **`FinanceActivity` -> `FinanceScreen`**: Account balance, period summaries, and `finance_transactions` ledger table.
+- **`JournalActivity` -> `JournalScreen`**: Mood-tagged encrypted diary entries with full-text filtering (`journal_fts`).
+- **`SegmentsActivity` -> `SegmentDetailActivity` (`SegmentDetailScreen`)**: Hosts all remaining segments (`2` Projects & Milestones, `3` Goals, `6` Alarms & Reminders with ms scheduling/picking via `ModernClockPicker`/`ModernDatePicker`, `7` Schedule, `8` People, `9` Health, `10` Habits, `11` Knowledge, `12` Intake, `13` Attention, `14` Briefing / `MorningBriefingScreen`, `15` Rules, `16` Audit).
+- **`ProfileActivity` -> `ProfileScreen`**: Avatar/preferences, JSON backup export/restore (`DexterBackupManager`), and domain purge.
+- **`VoiceLabActivity` -> `VoiceLabScreen`**: Interactive pipeline test runner showing `VoicePipelineTrace` (`tierHistory`, extracted slots, latency, `🐞 Flag` trace capture).
 
 ---
 
-### Screen 4 — Finance
-
-```
-┌─────────────────────────────────┐
-│ ← Finance                       │
-├─────────────────────────────────┤
-│  This Month                     │
-│  ┌───────────────────────────┐  │
-│  │  Total Spent              │  │  ← Summary card
-│  │  ₹8,450                   │  │
-│  │  23 transactions          │  │
-│  └───────────────────────────┘  │
-├─────────────────────────────────┤
-│  [Today] [This Week] [Month]    │  ← Period filter chips
-├─────────────────────────────────┤
-│  ↓ ₹350  Lunch         2h ago  │  ← Transaction rows
-│  ↓ ₹1200 Electricity   3h ago  │    ↓ = DEBIT (expense)
-│  ↓ ₹80   Auto           Today  │    ↑ = CREDIT (income, future)
-└─────────────────────────────────┘
-```
-
----
-
-### Screen 5 — Journal
-
-```
-┌─────────────────────────────────┐
-│ ← Journal                       │
-├─────────────────────────────────┤
-│  Today, October 13              │
-├─────────────────────────────────┤
-│  🎤  10:30 AM                   │  ← Voice-captured note (mic icon)
-│  "Meeting rescheduled to        │
-│   Monday morning"               │
-├─────────────────────────────────┤
-│  🎤  Yesterday, 8 PM            │
-│  "Had a productive session,     │
-│   completed the schema design"  │
-└─────────────────────────────────┘
-```
-
----
-
-### Screen 6 — More (Overflow Screen)
-
-```
-┌─────────────────────────────────┐
-│  More                           │
-├─────────────────────────────────┤
-│  🎯 Goals              →        │
-│  📁 Projects           →        │
-│  ⏰ Reminders & Alarms →        │
-│  📊 Audit Logs         →        │
-│  ⚙️ Settings           →        │
-└─────────────────────────────────┘
-```
-
----
-
-### Screen 7 — Settings
-
-```
-┌─────────────────────────────────┐
-│ ← Settings                      │
-├─────────────────────────────────┤
-│  VOICE                          │
-│  STT Engine  [Android / Whisper]│
-│  TTS Voice   [en-IN Female ▾]   │
-│  Confidence  [0.30 ──●─── 1.0] │
-├─────────────────────────────────┤
-│  BRIEFING                       │
-│  Morning time  [7:30 AM ▾]     │
-│  Auto-briefing [ON / OFF]       │
-├─────────────────────────────────┤
-│  SYSTEM                         │
-│  Needle Status  🟢 Running :8081│
-│  DB Size        12.4 MB         │
-│  Battery Opt.   [Open Settings] │
-├─────────────────────────────────┤
-│  BACKUP                         │
-│  Export DB to SD Card    [→]    │
-│  Last backup: Never             │
-└─────────────────────────────────┘
-```
-
----
-
-## 6. Component Library
-
-### 6.1 — Voice Orb Component
-```kotlin
-// Compose Animatable-driven orb with 4 states
-// Uses Canvas API for rings
-// Animates with spring + tween per state
-DexterVoiceOrb(
-    state = VoiceOrbState.LISTENING,  // IDLE | LISTENING | PROCESSING | SPEAKING | ERROR
-    size = 200.dp,
-    primaryColor = Color(0xFF4FC3F7),
-    glowColor = Color(0xFF00E5FF),
-    onTap = { viewModel.startVoiceInput() }
-)
-```
-
-### 6.2 — Task Card Component
-```kotlin
-DexterTaskCard(
-    task = task,
-    onComplete = { viewModel.requestComplete(task) },
-    onLongPress = { showTaskActionSheet(task) }
-)
-// Priority bar: 4dp wide vertical bar, full card height, left edge
-// Checkbox: 24dp circle, right edge
-// Title: 1 line max, ellipsis on overflow
-// Subtitle: timestamp in label_small style
-```
-
-### 6.3 — Confirmation Snackbar
-```kotlin
-DexterConfirmSnackbar(
-    message = "Complete 'Buy fresh milk'?",
-    onConfirm = { viewModel.executeComplete(task) },
-    onDismiss = { /* no action */ },
-    autoDismissMs = 4000  // Auto-dismisses = no action taken
-)
-```
-
-### 6.4 — Service Status Chip
-```kotlin
-DexterStatusChip(
-    state = ServiceState.LIVE,  // LIVE | DEGRADED | OFFLINE
-    // LIVE = green dot "Live"
-    // DEGRADED = amber dot "Needle offline"
-    // OFFLINE = red dot "Service stopped"
-)
-```
-
----
-
-## 7. Navigation Structure
-
-```
-NavGraph (Compose NavHost)
-├── HomeScreen
-│   └── VoiceInputOverlay (dialog destination)
-│       └── ConfirmationDialog (dialog destination)
-├── TasksScreen
-│   └── TaskActionSheet (bottom sheet)
-├── FinanceScreen
-├── JournalScreen
-├── MoreScreen
-│   ├── GoalsScreen
-│   ├── ProjectsScreen
-│   ├── AlarmsScreen
-│   ├── AuditLogsScreen
-│   └── SettingsScreen
-```
-
-**Back navigation:** Standard Android back stack. Bottom nav switches root destinations without adding to backstack (popUpTo + launchSingleTop).
-
----
-
-## 8. Animation Specifications
-
-| Animation | Duration | Easing | Notes |
-| :--- | :--- | :--- | :--- |
-| Orb idle pulse | 2000ms cycle | EaseInOut | Infinite loop, opacity 60%→100% |
-| Orb → Listening | 300ms | Spring | Scale up 1.0→1.15, brightness +30% |
-| Wave rings expand | 800ms | EaseOut | 3 rings, staggered 200ms |
-| Orb → Processing | 1200ms cycle | LinearEasing | Rotating arc, infinite |
-| Orb → Speaking | 150ms per beat | EaseInOut | Bar heights driven by TTS amplitude |
-| Screen transition | 350ms | EaseInOut | Shared axis Y (slide up) |
-| Card appear | 200ms | EaseOut | Fade + scale 0.95→1.0, staggered |
-| Snackbar enter | 250ms | EaseOut | Slide up from bottom |
-
----
-
-## 9. Accessibility
-
-- Minimum touch target: 48×48 dp for all interactive elements.
-- Voice Orb: `contentDescription = "Dexter voice input. Tap to speak."`.
-- Task checkboxes: `contentDescription = "Mark '${task.title}' complete"`.
-- All colors meet WCAG AA contrast ratio (4.5:1) against `#1A1A2E` background.
-- TTS verbosity: Every screen action announces result audibly (no silent failures).
-- System font size respected: SP units used for all text, DP for all layouts.
-
----
-
-## 10. Empty States
-
-| Screen | Empty State Message | Illustration |
-| :--- | :--- | :--- |
-| Tasks (no pending) | "All clear! No pending tasks." | ✅ Checkmark |
-| Tasks (no completed) | "Nothing completed yet." | — |
-| Finance (no transactions) | "No expenses logged." | — |
-| Journal (no entries) | "No notes yet. Say 'Take a note'." | 📓 |
-| Goals (no goals) | "No goals set. Say 'Set a goal'." | 🎯 |
-| Alarms (none) | "No active reminders." | ⏰ |
+## 4. Layout & Accessibility Rules
+- Minimum interactive height: `44dp`–`48dp` (`DESIGN.md` contract).
+- Multi-line AI output & ledger tables always sit inside scrollable containers (`verticalScroll` / `horizontalScroll`) to avoid clipping under large font scales (`fontScale > 1.0`).
+- Reactive updates flow via `DexterRepository.dataRevision` (`SharedFlow` / companion `notifyDataChanged()`).

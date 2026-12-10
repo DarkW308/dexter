@@ -98,11 +98,11 @@ jobs:
           body: |
             ### Dexter Fully Offline On-Device AI Build ${{ github.run_number }}
             - **Direct Download**: Download `app-debug.apk` directly below (signed with persistent debug keystore for seamless in-place updates).
-            - **Jarvis Memory & 2-Minute Undo**: `DexterWorkingMemory` tracks active entities (3-min TTL for `"make it high priority"` / `"delete that"`), pending slots (`"set an alarm"` → `"7 am"`), and recent turns; `undo_log` supports a 2-minute rollback window.
-            - **Scoped 16-Segment RAG & Dual Conversational GGUF**: `DexterRagRetriever` builds a <= 800-char memory/rules/top-3 record packet for `Gemma 3 270M` (Lite) or `Qwen 2.5 0.5B` (Smart Jarvis) with live token streaming, while direct CRUD runs straight into SQLite in <50ms.
-            - **Needle 3 `jniLibs` Packaging & Moto Voice Hardening**: `libneedle3.so` packaged in `jniLibs/arm64-v8a` for Android 8.1–16+, `LayaEngine` optional/legacy on disk, full per-tier `🐞 Flag` trace breadcrumbs, Gemma sub-table backfill, and ASR homophone matching across all 16 segments.
-            - **Live Telemetry & Latency Hardening**: Registered `MATRIX_SEARCH` with hallucinated-table validation, disabled legacy Laya (`0 ms` opt-in gate), added live `ActivityManager`/`BatteryManager` RAM & battery diagnostics to `SYSTEM_DIAGNOSTIC_STATUS`, skipped slow Gemma schema extraction on conversational/Needle-clarify prompts (`48`-token balanced JSON early-stop), and warmed the `needle3` localhost daemon at launch.
-            - **Verification**: `150 / 150` JVM unit tests passing across all suites (`VoiceRealWorldRegressionTest` 40/40 + `DexterFull16SegmentParityTest` 4/4 + `DexterArchitectureDiagnosticTest` 10/10 + `DexterCapabilityMatrixTest` 10/10).
+            - **Encrypted Vault & Privacy Hardening**: Migrated `dexter.db` (`v6`) to `net.zetetic:sqlcipher-android:4.9.0` backed by Android KeyStore with atomic one-time plaintext-to-SQLCipher `sqlcipher_export` migration, plus `android:allowBackup="false"`.
+            - **Jarvis Memory, Compound Inserts & 2-Minute Undo**: `DexterWorkingMemory` tracks active entities (3-min TTL) and pending slots (60s TTL); compound commands (`_${idx}`) and project milestones (`_m$idx`) assign distinct `request_id`s so `CONFLICT_IGNORE` never drops items; `undo_log` supports a 2-minute rollback window.
+            - **Exact Millisecond Alarms & Live Dashboard**: Standardized `DexterAlarmReceiver` on `triggerMillis: Long`, wired `CREATE_ALARM` / `BOOT_COMPLETED` / `CANCEL_ALARMS` system alarm cancellation, and populated live daily spend + next alarm on `MainActivity`.
+            - **Scoped 16-Segment RAG, Dual GGUF & Lean Build**: `DexterRagRetriever` builds a <= 800-char packet for `Gemma 3` / `Qwen 2.5` GGUF (`SmolLM`) alongside `libneedle3.so`; pruned dead UI layouts, `laya_int8.onnx` stub, and `kotlinx-serialization-json` (switched `NeedleHttpClient` to `org.json`).
+            - **Verification**: `163 / 163` JVM unit tests passing across all 18 suites (`VoiceRealWorldRegressionTest`, `DexterFull16SegmentParityTest`, `DexterArchitectureDiagnosticTest`, `DexterCapabilityMatrixTest`, `DexterWave1FixesTest`, and more).
           files: app/build/outputs/apk/debug/app-debug.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
